@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """
-LiveStreamer 0.5.16 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 0.6.0 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 0.6.0 (tampilan):
+- Rombak total UI: tema gelap, sidebar (akun, channel, backup, Auto Live, CPU/RAM), kartu ringkasan
+  (Live sekarang / Menunggu / Selesai / Error), tabel jadwal baru, panel log yang bisa digeser ukurannya.
+- Semua dialog ikut tema; dialog Sesi sekarang bisa digulir & tombol Simpan/Batal selalu terlihat
+  (sebelumnya terpotong di layar kecil). Dialog ditengahkan di jendela induk.
+- Tidak ada perubahan logika streaming / jadwal / backup.
 
 Baru di 0.5.16:
 - Jatah acak DI AWAL: tiap jadwal hari ini langsung dapat stream key, video & thumbnail (tanpa ulang),
@@ -164,9 +171,339 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import datetime as dt
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
-from tkinter.scrolledtext import ScrolledText
 
-APP_NAME = "LiveStreamer 0.5.16"
+# ----------------------------------------------------------------- tema & komponen tampilan (0.6)
+import tkinter.font as tkfont
+
+P = {   # palet warna (tema gelap)
+    "bg": "#0d1117", "side": "#10161e", "surface": "#161c26", "surface2": "#1d2531", "raised": "#273141",
+    "border": "#2a3442", "text": "#e6ebf2", "muted": "#8b98ab", "faint": "#5d6a7d",
+    "accent": "#6d7dff", "accent_hv": "#8591ff", "accent_dn": "#5767ea", "on_accent": "#ffffff",
+    "ok": "#34d399", "warn": "#fbbf24", "info": "#63a4ff", "danger": "#f87171",
+    "sel": "#26335c", "stripe": "#19212c",
+}
+MUTED, FAINT, DANGER, SUCCESS, WARN = P["muted"], P["faint"], P["danger"], P["ok"], P["warn"]
+UI_FONT = "TkDefaultFont"
+MONO_FONT = "TkFixedFont"
+
+
+def F(size=10, bold=False, mono=False):
+    """Tuple font sesuai tema (family dipilih saat apply_theme)."""
+    return (MONO_FONT if mono else UI_FONT, size, "bold" if bold else "normal")
+
+
+def apply_theme(root):
+    """Pasang tema gelap ke seluruh ttk + widget tk klasik (Text, Menu, Listbox, Toplevel)."""
+    global UI_FONT, MONO_FONT
+    fams = set(tkfont.families(root))
+    UI_FONT = next((f for f in ("Segoe UI Variable Text", "Segoe UI", "Inter", "SF Pro Text", "Helvetica Neue",
+                                "Noto Sans", "DejaVu Sans") if f in fams), UI_FONT)
+    MONO_FONT = next((f for f in ("Cascadia Mono", "Consolas", "Menlo", "DejaVu Sans Mono", "Courier New")
+                      if f in fams), MONO_FONT)
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkCaptionFont", "TkTooltipFont"):
+        try:
+            tkfont.nametofont(name).configure(family=UI_FONT, size=10)
+        except tk.TclError:
+            pass
+    try:
+        tkfont.nametofont("TkFixedFont").configure(family=MONO_FONT, size=10)
+    except tk.TclError:
+        pass
+    root.configure(bg=P["bg"])
+    s = ttk.Style(root)
+    s.theme_use("clam")
+    bg, sf, s2, rs, bd = P["bg"], P["surface"], P["surface2"], P["raised"], P["border"]
+    tx, mu, ac = P["text"], P["muted"], P["accent"]
+    s.configure(".", background=bg, foreground=tx, fieldbackground=s2, bordercolor=bd, lightcolor=bd,
+                darkcolor=bd, troughcolor=s2, focuscolor=bg, selectbackground=P["sel"],
+                selectforeground=tx, insertcolor=tx, font=F(10))
+    s.map(".", foreground=[("disabled", P["faint"])])
+
+    # --- frame & label
+    s.configure("TFrame", background=bg)
+    for name, col in (("Side", P["side"]), ("Card", sf), ("Surface2", s2), ("Foot", P["side"])):
+        s.configure(f"{name}.TFrame", background=col)
+        s.configure(f"{name}.TLabel", background=col, foreground=tx)
+        s.configure(f"{name}Muted.TLabel", background=col, foreground=mu, font=F(9))
+    s.configure("TLabel", background=bg, foreground=tx)
+    s.configure("Title.TLabel", font=F(19, True))
+    s.configure("H2.TLabel", font=F(11, True))
+    s.configure("Muted.TLabel", foreground=mu)
+    s.configure("Cap.TLabel", background=P["side"], foreground=P["faint"], font=F(8, True))
+    s.configure("CardCap.TLabel", background=sf, foreground=mu, font=F(8, True))
+    s.configure("StatNum.TLabel", background=sf, foreground=tx, font=F(24, True))
+    s.configure("Clock.TLabel", font=F(20, True, mono=True))
+    s.configure("TSeparator", background=bd)
+    s.configure("TLabelframe", background=bg, bordercolor=bd, relief="solid", borderwidth=1)
+    s.configure("TLabelframe.Label", background=bg, foreground=mu, font=F(9, True))
+
+    # --- tombol
+    pad = (14, 7)
+    s.configure("TButton", background=s2, foreground=tx, bordercolor=bd, lightcolor=s2, darkcolor=s2,
+                padding=pad, relief="flat", borderwidth=1, anchor="center", width=0)
+    s.map("TButton", background=[("disabled", sf), ("pressed", P["border"]), ("active", rs)],
+          bordercolor=[("focus", ac), ("active", P["faint"])],
+          lightcolor=[("active", rs), ("pressed", P["border"])], darkcolor=[("active", rs), ("pressed", P["border"])],
+          foreground=[("disabled", P["faint"])])
+
+    def btn(name, base, hover, down, fg, border=None, **kw):
+        s.configure(name, background=base, foreground=fg, bordercolor=border or base, lightcolor=base,
+                    darkcolor=base, padding=kw.pop("padding", pad), **kw)
+        s.map(name, background=[("disabled", sf), ("pressed", down), ("active", hover)],
+              bordercolor=[("disabled", sf), ("pressed", down), ("active", hover)],
+              lightcolor=[("pressed", down), ("active", hover)], darkcolor=[("pressed", down), ("active", hover)],
+              foreground=[("disabled", P["faint"])])
+    btn("Accent.TButton", ac, P["accent_hv"], P["accent_dn"], P["on_accent"], font=F(10, True))
+    btn("Go.TButton", "#1f9d6e", "#25b07d", "#188259", "#ffffff", font=F(10, True), padding=(14, 9))
+    btn("Stop.TButton", "#c2434f", "#d4505c", "#a53540", "#ffffff", font=F(10, True), padding=(14, 9))
+    btn("Danger.TButton", s2, "#3a2229", "#4a2a33", P["danger"], border=bd)
+    btn("Tool.TButton", bg, s2, rs, tx, padding=(11, 6))
+    btn("ToolDanger.TButton", bg, "#3a2229", "#4a2a33", P["danger"], padding=(11, 6))
+    btn("Nav.TButton", P["side"], s2, rs, "#c5cfdd", anchor="w", padding=(12, 5))
+    btn("NavDanger.TButton", P["side"], "#3a2229", "#4a2a33", P["danger"], anchor="w", padding=(12, 5))
+    btn("Mini.TButton", s2, rs, P["border"], mu, padding=(10, 3), font=F(9))
+
+    # --- input
+    for w in ("TEntry", "TCombobox", "TSpinbox"):
+        s.configure(w, fieldbackground=s2, background=s2, foreground=tx, bordercolor=bd, lightcolor=bd,
+                    darkcolor=bd, insertcolor=tx, padding=(8, 6), arrowcolor=mu, arrowsize=14,
+                    selectbackground=P["sel"], selectforeground=tx)
+        s.map(w, bordercolor=[("focus", ac), ("hover", P["faint"])],
+              lightcolor=[("focus", ac)], darkcolor=[("focus", ac)],
+              fieldbackground=[("readonly", s2), ("disabled", sf)],
+              foreground=[("disabled", P["faint"]), ("readonly", tx)],
+              selectbackground=[("readonly", s2), ("!focus", s2)], selectforeground=[("readonly", tx)],
+              arrowcolor=[("disabled", P["faint"]), ("active", tx)])
+    s.configure("TSpinbox", arrowsize=12)
+    root.option_add("*TCombobox*Listbox.background", s2)
+    root.option_add("*TCombobox*Listbox.foreground", tx)
+    root.option_add("*TCombobox*Listbox.selectBackground", ac)
+    root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+    root.option_add("*TCombobox*Listbox.font", F(10))
+    root.option_add("*TCombobox*Listbox.borderWidth", 0)
+
+    # --- check / radio
+    for w in ("TCheckbutton", "TRadiobutton"):
+        s.configure(w, background=bg, foreground=tx, indicatorbackground=s2, indicatorforeground="#ffffff",
+                    upperbordercolor=P["faint"], lowerbordercolor=P["faint"], indicatormargin=(0, 0, 6, 0),
+                    padding=(2, 3))
+        s.map(w, background=[("active", bg)], indicatorbackground=[("selected", ac), ("pressed", rs)],
+              upperbordercolor=[("selected", ac)], lowerbordercolor=[("selected", ac)],
+              foreground=[("disabled", P["faint"])])
+
+    # --- notebook
+    s.configure("TNotebook", background=bg, borderwidth=0, tabmargins=(0, 0, 0, 0))
+    s.configure("TNotebook.Tab", background=bg, foreground=mu, padding=(18, 9), borderwidth=0,
+                lightcolor=bg, darkcolor=bg, bordercolor=bg, font=F(10, True))
+    s.map("TNotebook.Tab", background=[("selected", sf), ("active", s2)],
+          foreground=[("selected", tx), ("active", tx)],
+          lightcolor=[("selected", sf)], darkcolor=[("selected", sf)], bordercolor=[("selected", sf)])
+
+    # --- treeview
+    s.configure("Treeview", background=sf, fieldbackground=sf, foreground=tx, rowheight=36, borderwidth=0,
+                bordercolor=sf, lightcolor=sf, darkcolor=sf, font=F(10))
+    s.map("Treeview", background=[("selected", P["sel"])], foreground=[("selected", "#ffffff")])
+    s.configure("Treeview.Heading", background=s2, foreground=mu, relief="flat", padding=(10, 9),
+                font=F(9, True), borderwidth=0, bordercolor=s2, lightcolor=s2, darkcolor=s2)
+    s.map("Treeview.Heading", background=[("active", rs)], foreground=[("active", tx)])
+    s.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
+
+    # --- scrollbar tipis tanpa panah
+    for o, n in (("vertical", "Vertical"), ("horizontal", "Horizontal")):
+        s.layout(f"{n}.TScrollbar", [(f"{n}.Scrollbar.trough", {"sticky": "nswe", "children": [
+            (f"{n}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+    s.configure("TScrollbar", background=rs, troughcolor=bg, bordercolor=bg, lightcolor=rs, darkcolor=rs,
+                gripcount=0, relief="flat", borderwidth=0, width=11)
+    s.map("TScrollbar", background=[("pressed", P["faint"]), ("active", P["faint"])],
+          lightcolor=[("pressed", P["faint"]), ("active", P["faint"])],
+          darkcolor=[("pressed", P["faint"]), ("active", P["faint"])])
+    s.configure("Card.Vertical.TScrollbar", troughcolor=sf, bordercolor=sf)
+
+    # --- progress (meter CPU / RAM)
+    for name, col in (("Meter", ac), ("MeterWarn", P["warn"]), ("MeterHot", P["danger"])):
+        s.configure(f"{name}.Horizontal.TProgressbar", background=col, troughcolor=s2, bordercolor=P["side"],
+                    lightcolor=col, darkcolor=col, thickness=5)
+    s.configure("TPanedwindow", background=bg)
+    s.configure("Sash", sashthickness=8, gripcount=0, background=bg, bordercolor=bg, lightcolor=bg, darkcolor=bg)
+
+    # --- widget tk klasik
+    o = root.option_add
+    o("*Toplevel.background", bg)
+    o("*Text.background", s2)
+    o("*Text.foreground", tx)
+    o("*Text.insertBackground", tx)
+    o("*Text.selectBackground", P["sel"])
+    o("*Text.selectForeground", "#ffffff")
+    o("*Text.relief", "flat")
+    o("*Text.borderWidth", 0)
+    o("*Text.highlightThickness", 1)
+    o("*Text.highlightBackground", bd)
+    o("*Text.highlightColor", ac)
+    o("*Text.padX", 8)
+    o("*Text.padY", 6)
+    o("*Text.font", F(10))
+    o("*Listbox.background", s2)
+    o("*Listbox.foreground", tx)
+    o("*Listbox.selectBackground", ac)
+    o("*Listbox.selectForeground", "#ffffff")
+    o("*Listbox.relief", "flat")
+    o("*Listbox.highlightThickness", 1)
+    o("*Listbox.highlightBackground", bd)
+    o("*Menu.background", s2)
+    o("*Menu.foreground", tx)
+    o("*Menu.activeBackground", ac)
+    o("*Menu.activeForeground", "#ffffff")
+    o("*Menu.disabledForeground", P["faint"])
+    o("*Menu.relief", "flat")
+    o("*Menu.borderWidth", 1)
+    o("*Menu.font", F(10))
+    # roda mouse untuk ScrollFrame (satu handler global)
+    root.bind_all("<MouseWheel>", _wheel, add="+")
+    root.bind_all("<Button-4>", _wheel, add="+")
+    root.bind_all("<Button-5>", _wheel, add="+")
+
+
+class ScrolledText(tk.Text):
+    """Pengganti tkinter.scrolledtext.ScrolledText: sama API-nya, tapi scrollbar ttk bertema."""
+
+    def __init__(self, master=None, **kw):
+        self.frame = ttk.Frame(master)
+        self.vbar = ttk.Scrollbar(self.frame, orient="vertical")
+        self.vbar.pack(side="right", fill="y", padx=(2, 0))
+        kw["yscrollcommand"] = self._yset
+        tk.Text.__init__(self, self.frame, **kw)
+        tk.Text.pack(self, side="left", fill="both", expand=True)
+        self.vbar["command"] = self.yview
+        self._bar_on = True
+        methods = (vars(tk.Pack).keys() | vars(tk.Grid).keys() | vars(tk.Place).keys()).difference(vars(tk.Text).keys())
+        for m in methods:
+            if m[0] != "_" and m not in ("config", "configure"):
+                setattr(self, m, getattr(self.frame, m))
+
+    def _yset(self, lo, hi):
+        """Scrollbar hanya tampil kalau isi melebihi tinggi kotak."""
+        need = not (float(lo) <= 0.0 and float(hi) >= 1.0)
+        if need != self._bar_on:
+            self._bar_on = need
+            if need:
+                self.tk.call("pack", "configure", self.vbar._w, "-side", "right", "-fill", "y", "-padx", (2, 0), "-before", self._w)
+            else:
+                self.vbar.pack_forget()
+        self.vbar.set(lo, hi)
+
+    def __str__(self):
+        return str(self.frame)
+
+
+_SCROLLERS = []
+
+
+def _wheel(e):
+    """Roda mouse menggulir ScrollFrame di bawah pointer (kecuali pointer ada di kotak teks/daftar)."""
+    try:
+        w = e.widget.winfo_containing(e.x_root, e.y_root)
+    except Exception:
+        return
+    if w is None or w.winfo_class() in ("Text", "Listbox", "Treeview", "TCombobox", "TSpinbox"):
+        return
+    for sc in list(_SCROLLERS):
+        try:
+            if not sc.winfo_exists():
+                _SCROLLERS.remove(sc)
+                continue
+            p = w
+            while p is not None and p is not sc:
+                p = p.master
+            if p is sc:
+                n = -1 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else 1
+                sc.canvas.yview_scroll(n * 2, "units")
+                return
+        except Exception:
+            pass
+
+
+class ScrollFrame(ttk.Frame):
+    """Area gulir vertikal: letakkan isi di .body. Dipakai agar dialog panjang tidak melebihi layar."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=P["bg"])
+        self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vbar.set)
+        self.vbar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.body = ttk.Frame(self.canvas, padding=(20, 16))
+        self._win = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
+        self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
+        _SCROLLERS.append(self)
+
+
+def center_window(win):
+    try:
+        win.update_idletasks()
+        par = win.master.winfo_toplevel() if win.master else None
+        w, h = win.winfo_width(), win.winfo_height()
+        if w < 50:
+            w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        if par is not None and par.winfo_viewable():
+            x = par.winfo_rootx() + (par.winfo_width() - w) // 2
+            y = par.winfo_rooty() + (par.winfo_height() - h) // 2
+        else:
+            x, y = (win.winfo_screenwidth() - w) // 2, (win.winfo_screenheight() - h) // 3
+        x = max(0, min(x, win.winfo_screenwidth() - w - 10))
+        y = max(0, min(y, win.winfo_screenheight() - h - 60))
+        win.geometry(f"+{x}+{y}")
+    except Exception:
+        pass
+
+
+def fit_dialog(win, min_w=0, scroll=None, footer=None):
+    """Ukuran dialog = isi, tapi dibatasi layar (sisakan ruang taskbar), lalu ditengahkan di jendela induk."""
+    try:
+        win.update_idletasks()
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        if scroll is not None:
+            w = scroll.body.winfo_reqwidth() + 28
+            h = scroll.body.winfo_reqheight() + (footer.winfo_reqheight() if footer is not None else 0) + 4
+        else:
+            w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        w = max(w, min_w)
+        w, h = min(w, sw - 60), min(h, sh - 110)
+        win.geometry(f"{w}x{h}")
+        win.minsize(min(w, 520), min(h, 360))
+        center_window(win)
+    except Exception:
+        pass
+
+
+class StatCard(tk.Frame):
+    """Kartu angka ringkas (Live sekarang, Menunggu, dst)."""
+
+    def __init__(self, parent, caption, color):
+        super().__init__(parent, bg=P["surface"], highlightthickness=1, highlightbackground=P["border"])
+        tk.Frame(self, bg=color, width=4).pack(side="left", fill="y")
+        box = ttk.Frame(self, style="Card.TFrame", padding=(14, 10, 14, 10))
+        box.pack(side="left", fill="both", expand=True)
+        ttk.Label(box, text=caption, style="CardCap.TLabel").pack(anchor="w")
+        self.num = ttk.Label(box, text="0", style="StatNum.TLabel", foreground=color)
+        self.num.pack(anchor="w", pady=(2, 0))
+        self.sub = ttk.Label(box, text="", style="CardMuted.TLabel")
+        self.sub.pack(anchor="w")
+
+    def set(self, value, sub=""):
+        self.num.config(text=str(value))
+        self.sub.config(text=sub)
+
+
+HARI_ID = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
+
+
+def date_id(d):
+    return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
+
+APP_NAME = "LiveStreamer 0.6.0"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -2630,10 +2967,10 @@ class ThumbPreview(ttk.LabelFrame):
         self.photo = None
         self.q = queue.Queue()
         self.busy = False
-        self.lbl = ttk.Label(self, text="(belum ada gambar)", foreground="#777",
+        self.lbl = ttk.Label(self, text="(belum ada gambar)", foreground=MUTED,
                              width=44, anchor="center")
         self.lbl.pack()
-        self.msg = ttk.Label(self, text="", foreground="#555", wraplength=320, justify="left")
+        self.msg = ttk.Label(self, text="", foreground=MUTED, wraplength=320, justify="left")
         self.msg.pack(anchor="w", pady=(4, 0))
         ttk.Button(self, text="Lihat / Acak ulang", command=self.load).pack(anchor="w", pady=(4, 0))
 
@@ -2703,18 +3040,19 @@ class LangDialog(tk.Toplevel):
         for i, (name, code) in enumerate(LANGS):
             ttk.Checkbutton(g, text=f"{name} ({code})", variable=self.vars[code], command=self.upd
                             ).grid(row=i // cols, column=i % cols, sticky="w", padx=6, pady=1)
-        self.info = ttk.Label(f, foreground="#555")
+        self.info = ttk.Label(f, foreground=MUTED)
         self.info.pack(anchor="w", pady=(6, 0))
-        ttk.Label(f, foreground="#555", wraplength=760, justify="left", text=(
+        ttk.Label(f, foreground=MUTED, wraplength=760, justify="left", text=(
             "Judul & deskripsi diterjemahkan otomatis (Google Translate) lalu dipasang ke live sebagai "
             "terjemahan YouTube. Bahasa yang tidak dikenal YouTube dilewati otomatis. Tiap bahasa menambah "
             "kuota API: kira-kira 50 unit per live untuk semua bahasa sekaligus (1 panggilan update).")
         ).pack(anchor="w", pady=(2, 0))
         bb = ttk.Frame(f)
         bb.pack(anchor="e", pady=(8, 0))
-        ttk.Button(bb, text="OK", command=self.ok).pack(side="left", padx=4)
+        ttk.Button(bb, text="OK", style="Accent.TButton", command=self.ok).pack(side="left", padx=4)
         ttk.Button(bb, text="Batal", command=self.destroy).pack(side="left")
         self.upd()
+        fit_dialog(self)
         self.wait_window()
 
     def setall(self, codes):
@@ -2747,7 +3085,7 @@ class TranslateRow(ttk.Frame):
         ttk.Combobox(self, textvariable=self.src, values=list(LANG_LABEL.values()), state="readonly",
                      width=18).grid(row=1, column=1, sticky="w", padx=4, pady=(2, 0))
         ttk.Button(self, text="Pilih bahasa...", command=self.pick).grid(row=1, column=2, padx=4, pady=(2, 0))
-        self.info = ttk.Label(self, foreground="#555")
+        self.info = ttk.Label(self, foreground=MUTED)
         self.info.grid(row=1, column=3, sticky="w", pady=(2, 0))
         self.upd()
 
@@ -2762,7 +3100,7 @@ class TranslateRow(ttk.Frame):
     def upd(self):
         n = len(self.langs)
         self.info.config(text=f"{n} bahasa dipilih" if n else "belum ada bahasa dipilih",
-                         foreground="#2e7d32" if n else "#c62828")
+                         foreground=SUCCESS if n else DANGER)
 
     def src_code(self):
         v = self.src.get()
@@ -2797,7 +3135,7 @@ class ContentForm(ttk.Frame):
         self.nonstop = tk.BooleanVar(value=bool(d.get("c_nonstop")))
         self.copies = tk.IntVar(value=max(0, to_int(d.get("c_copies"), 0)))
         r = 0
-        ttk.Label(self, foreground="#555", wraplength=620, justify="left", text=(
+        ttk.Label(self, foreground=MUTED, wraplength=620, justify="left", text=(
             "Diisi di sini = dipakai di SEMUA live Mode Acak Harian. Kolom yang dikosongkan mengikuti sesi di daftar "
             "utama yang dicentang 'Ikut Mode Acak Harian'. Kalau tidak ada sesi yang dicentang, isi minimal Video "
             "di sini. Spintax {a|b|c} bisa dipakai; Judul boleh beberapa baris (dipilih acak tiap live).")
@@ -2839,13 +3177,13 @@ class ContentForm(ttk.Frame):
         ttk.Spinbox(df, from_=0, to=59, textvariable=self.mm, width=4).pack(side="left")
         ttk.Label(df, text="menit").pack(side="left", padx=(2, 8))
         ttk.Checkbutton(df, text="Nonstop", variable=self.nonstop).pack(side="left")
-        ttk.Label(df, foreground="#555", text="  (tidak dicentang = durasi ikut sesi)").pack(side="left")
+        ttk.Label(df, foreground=MUTED, text="  (tidak dicentang = durasi ikut sesi)").pack(side="left")
         r += 1
         ttk.Label(self, text="Live serentak").grid(row=r, column=0, sticky="w", **pad)
         cf = ttk.Frame(self)
         cf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
         ttk.Spinbox(cf, from_=0, to=50, textvariable=self.copies, width=4).pack(side="left")
-        ttk.Label(cf, foreground="#555", text="  live per event (0 = ikut sesi); tiap live butuh 1 stream key berbeda"
+        ttk.Label(cf, foreground=MUTED, text="  live per event (0 = ikut sesi); tiap live butuh 1 stream key berbeda"
                   ).pack(side="left")
         r += 1
         self.tr = TranslateRow(self, d.get("tr_on"), d.get("tr_src", "id"), d.get("tr_langs"))
@@ -2883,8 +3221,11 @@ class SessionDialog(tk.Toplevel):
         self.data = dict(data)
         d = self.data
         pad = {"padx": 6, "pady": 3}
-        f = ttk.Frame(self, padding=8)
-        f.pack(fill="both", expand=True)
+        foot = ttk.Frame(self, style="Foot.TFrame", padding=(20, 12))
+        foot.pack(side="bottom", fill="x")
+        sc = ScrollFrame(self)
+        sc.pack(fill="both", expand=True)
+        f = sc.body
         f.columnconfigure(2, weight=1)
         r = 0
 
@@ -2902,7 +3243,7 @@ class SessionDialog(tk.Toplevel):
                 "Judul boleh beberapa baris: tiap live dipilih 1 baris acak lalu di-spin. "
                 "Google Drive: pilih mode GDriveFile / GDriveFolder lalu tempel link atau ID-nya. "
                 "Centang 'Ikut Mode Acak Harian' bila sesi ini dipakai Mode Acak Harian (Pengaturan Channel).")
-        ttk.Label(f, text=hint, foreground="#555", wraplength=620, justify="left"
+        ttk.Label(f, text=hint, foreground=MUTED, wraplength=620, justify="left"
                   ).grid(row=r, column=0, columnspan=4, sticky="w", **pad)
         r += 1
         ttk.Label(f, text="Nama channel").grid(row=r, column=0, sticky="w", **pad)
@@ -3017,7 +3358,7 @@ class SessionDialog(tk.Toplevel):
         self.times_box.insert("1.0", "\n".join(parse_times(d["start"])[0]) or d["start"])
         self.times_box.edit_reset()
         self.times_box.grid(row=r, column=1, sticky="w", **pad)
-        ttk.Label(f, foreground="#555", justify="left", wraplength=420, text=(
+        ttk.Label(f, foreground=MUTED, justify="left", wraplength=420, text=(
             "Isi banyak jam, contoh:\n16:21\n17:21\n24:11 (= 00:11)\n"
             "Judul, deskripsi, video & thumbnail sesi ini dipakai di SEMUA jam itu "
             "(judul & video diacak tiap live). Hari: sesuai centang Hari di atas.")
@@ -3027,7 +3368,7 @@ class SessionDialog(tk.Toplevel):
         cf = ttk.Frame(f)
         cf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
         ttk.Spinbox(cf, from_=1, to=50, textvariable=self.v["copies"], width=4).pack(side="left")
-        ttk.Label(cf, foreground="#555", text="  live dinyalakan bersamaan pada jam mulai, tiap live 1 stream key berbeda "
+        ttk.Label(cf, foreground=MUTED, text="  live dinyalakan bersamaan pada jam mulai, tiap live 1 stream key berbeda "
                   "(atur key di Pengaturan Channel)").pack(side="left")
         r += 1
         ttk.Label(f, text="Durasi").grid(row=r, column=0, sticky="w", **pad)
@@ -3045,7 +3386,7 @@ class SessionDialog(tk.Toplevel):
         ttk.Label(durf, text="menit").pack(side="left", padx=(2, 16))
         ttk.Checkbutton(durf, text="Nonstop (stop manual)", variable=self.v["nonstop"]).pack(side="left")
         r += 1
-        ttk.Label(f, foreground="#555", wraplength=560, justify="left",
+        ttk.Label(f, foreground=MUTED, wraplength=560, justify="left",
                   text="Tiap live dapat durasi acak antara Min dan Maks (contoh Min 10 menit, Maks 20 menit -> "
                        "11, 15, 13 menit). Maks dikosongkan / 0 = durasi tetap sebesar Min."
                   ).grid(row=r, column=1, columnspan=3, sticky="w", padx=6, pady=(0, 3))
@@ -3055,7 +3396,7 @@ class SessionDialog(tk.Toplevel):
         enf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
         ttk.Spinbox(enf, from_=0, to=600, textvariable=self.v["end_early"], width=4).pack(side="left")
         ttk.Label(enf, text="menit").pack(side="left", padx=(2, 10))
-        ttk.Label(enf, foreground="#555", wraplength=420, justify="left",
+        ttk.Label(enf, foreground=MUTED, wraplength=420, justify="left",
                   text="  Live diakhiri acak 0 s/d sekian menit LEBIH AWAL dari durasi. Contoh: durasi 1 jam & diisi 10 "
                        "-> live berakhir di menit 50-60 (bisa 50, 53, 59). 0 = tepat sesuai durasi.").pack(side="left")
         r += 1
@@ -3069,10 +3410,10 @@ class SessionDialog(tk.Toplevel):
         ).grid(row=r, column=0, columnspan=4, sticky="w", **pad)
         r += 1
 
-        bf = ttk.Frame(f)
-        bf.grid(row=r, column=0, columnspan=4, sticky="e", pady=8)
-        ttk.Button(bf, text="OK", command=self.ok).pack(side="left", padx=4)
-        ttk.Button(bf, text="Batal", command=self.destroy).pack(side="left")
+        ttk.Label(foot, style="FootMuted.TLabel", text="Esc = batal").pack(side="left")
+        ttk.Button(foot, text="Simpan", style="Accent.TButton", command=self.ok).pack(side="right")
+        ttk.Button(foot, text="Batal", command=self.destroy).pack(side="right", padx=(0, 8))
+        fit_dialog(self, min_w=980, scroll=sc, footer=foot)
         self.wait_window()
 
     def snapshot(self):
@@ -3195,7 +3536,7 @@ class PasteLoginDialog(tk.Toplevel):
         pe.pack(fill="x")
         bf = ttk.Frame(f)
         bf.pack(fill="x", pady=(10, 0))
-        ttk.Button(bf, text="OK", command=self.ok).pack(side="right", padx=4)
+        ttk.Button(bf, text="OK", style="Accent.TButton", command=self.ok).pack(side="right", padx=4)
         ttk.Button(bf, text="Batal", command=self.destroy).pack(side="right")
         self.copy_link()
         pe.focus_set()
@@ -3240,6 +3581,7 @@ class PasteLoginDialog(tk.Toplevel):
         self.destroy()
 
     def wait(self):
+        fit_dialog(self)
         self.wait_window()
         return self.result
 
@@ -3258,10 +3600,12 @@ class ChannelDialog(tk.Toplevel):
         ch = get_chan(api)
         dd, ee = ch["daily"], ch["eternal"]
         pad = {"padx": 6, "pady": 3}
-        gray = "#555"
+        gray = MUTED
 
+        bar = ttk.Frame(self, style="Foot.TFrame", padding=(20, 12))
+        bar.pack(side="bottom", fill="x")
         nb = ttk.Notebook(self)
-        nb.pack(fill="both", expand=True, padx=8, pady=8)
+        nb.pack(fill="both", expand=True, padx=14, pady=(14, 10))
 
         # ---- tab 1: stream key
         t1 = ttk.Frame(nb, padding=8)
@@ -3432,10 +3776,9 @@ class ChannelDialog(tk.Toplevel):
         self.e_tr.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
 
         nb.select(tab)
-        bar = ttk.Frame(self)
-        bar.pack(fill="x", padx=8, pady=(0, 8))
-        ttk.Button(bar, text="Simpan", command=self.save).pack(side="right", padx=4)
-        ttk.Button(bar, text="Batal", command=self.destroy).pack(side="right")
+        ttk.Button(bar, text="Simpan", style="Accent.TButton", command=self.save).pack(side="right")
+        ttk.Button(bar, text="Batal", command=self.destroy).pack(side="right", padx=(0, 8))
+        fit_dialog(self)
         self.wait_window()
 
     def _keys_job(self, job, done_text):
@@ -3562,7 +3905,7 @@ class AccountDialog(tk.Toplevel):
         ttk.Label(nf, text=name_label).grid(row=0, column=0, sticky="w", padx=(0, 10))
         name_entry = ttk.Entry(nf, textvariable=self.p_name)
         name_entry.grid(row=0, column=1, sticky="ew")
-        ttk.Label(nf, foreground="#555", text=name_hint).grid(
+        ttk.Label(nf, foreground=MUTED, text=name_hint).grid(
             row=1, column=1, sticky="w", pady=(2, 0))
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=8, pady=8)
@@ -3594,9 +3937,10 @@ class AccountDialog(tk.Toplevel):
             "yang sudah berisi token login)")).pack(anchor="w", padx=12)
         bf = ttk.Frame(self)
         bf.pack(fill="x", padx=8, pady=8)
-        ttk.Button(bf, text="OK", command=self.ok).pack(side="right", padx=4)
+        ttk.Button(bf, text="OK", style="Accent.TButton", command=self.ok).pack(side="right", padx=4)
         ttk.Button(bf, text="Batal", command=self.destroy).pack(side="right")
         name_entry.focus_set()
+        fit_dialog(self)
         self.wait_window()
 
     def browse(self):
@@ -3635,7 +3979,7 @@ class ApiDialog(tk.Toplevel):
         self.bind("<Escape>", lambda e: self.destroy())
         self.info = ttk.Label(self, justify="left", wraplength=970)
         self.info.pack(fill="x", padx=10, pady=(10, 2))
-        self.warn = ttk.Label(self, foreground="#b00020", justify="left", wraplength=970)
+        self.warn = ttk.Label(self, foreground=DANGER, justify="left", wraplength=970)
         self.warn.pack(fill="x", padx=10)
         mid = ttk.Frame(self)
         mid.pack(fill="both", expand=True, padx=8, pady=6)
@@ -3658,6 +4002,7 @@ class ApiDialog(tk.Toplevel):
             ttk.Button(bar, text=text, command=cmd).pack(side="left", padx=2)
         self.refresh()
         self.after(2000, self._tick)
+        self.after(20, lambda: center_window(self))
 
     def _tick(self):
         try:
@@ -3822,14 +4167,45 @@ class ApiDialog(tk.Toplevel):
 
 # ----------------------------------------------------------------- warna status
 STATUS_STYLE = {   # jenis -> (warna teks, warna latar atau None = ikut selang-seling), ikon
-    "live": ("#0a7d2c", "#e3f5e8", "\u25cf"),
-    "prep": ("#1565c0", "#e8f1fb", "\u25d0"),
-    "wait": ("#333333", None, "\u25cb"),
-    "done": ("#8c8c8c", None, "\u2714"),
-    "err": ("#c62828", "#fdecea", "\u2716"),
-    "off": ("#8c8c8c", None, "\u2013"),
+    "live": ("#f1f7f4", "#12302a", "\u25cf"),
+    "prep": ("#e6eefc", "#17243d", "\u25d0"),
+    "wait": (P["text"], None, "\u25cb"),
+    "done": (P["faint"], None, "\u2714"),
+    "err": ("#ffb4b4", "#321c22", "\u2716"),
+    "off": (P["faint"], None, "\u2013"),
 }
-ROW_BG = ("#ffffff", "#f3f5f8")
+ROW_BG = (P["surface"], P["stripe"])
+
+
+_DAY_ID = {"Mon": "Sen", "Tue": "Sel", "Wed": "Rab", "Thu": "Kam", "Fri": "Jum", "Sat": "Sab", "Sun": "Min"}
+_KEY_RE = re.compile(r"^([A-Za-z0-9]{4})(?:-[A-Za-z0-9]{4}){2,4}-([A-Za-z0-9]{4})$")
+
+
+def fmt_no(v):
+    """1.2 -> 01.2 ; angka tunggal -> 01 ; simbol (~, \u221e) apa adanya."""
+    s = str(v)
+    head, dot, tail = s.partition(".")
+    return (head.zfill(2) + dot + tail) if head.isdigit() else s
+
+
+def fmt_days(v):
+    s = str(v)
+    return ", ".join(_DAY_ID.get(x.strip(), x.strip()) for x in s.split(",")) if re.fullmatch(r"[A-Za-z, ]+", s) and "," in s or s in _DAY_ID else s
+
+
+def mask_key(v):
+    """abcd-1111-2222-3333 -> abcd-\u2022\u2022\u2022\u2022-\u2022\u2022\u2022\u2022-3333 (stream key tidak terbuka penuh di layar)."""
+    s = str(v)
+    m = re.match(r"^([A-Za-z0-9]{4})((?:-[A-Za-z0-9]{4}){1,3})-([A-Za-z0-9]{4})( \+\d+)?$", s)
+    if not m:
+        return s
+    mid = "-".join("\u2022\u2022\u2022\u2022" for _ in m.group(2).strip("-").split("-"))
+    return f"{m.group(1)}-{mid}-{m.group(3)}{m.group(4) or ''}"
+
+
+def fmt_video(v):
+    s = str(v)
+    return s if len(s) <= 18 else s[:17] + "\u2026"
 
 
 def status_kind(st):
@@ -3914,17 +4290,19 @@ def sys_usage():
 
 
 class App(tk.Tk):
-    COLS = [("no", "#", 35), ("channel", "Channel", 110), ("title", "Judul", 170),
-            ("video", "Video", 130), ("days", "Hari", 90), ("time", "Waktu", 90),
-            ("dur", "Durasi", 70), ("key", "Stream Key", 200), ("status", "Status", 190),
-            ("aksi", "Aksi", 60)]
+    COLS = [("no", "NO", 46), ("channel", "CHANNEL", 112), ("title", "JUDUL LIVE", 250),
+            ("video", "VIDEO", 105), ("days", "HARI", 92), ("time", "JAM", 78),
+            ("dur", "DURASI", 66), ("key", "STREAM KEY", 150), ("status", "STATUS", 160),
+            ("aksi", "", 46)]
     FINAL = ("Selesai/Habis Durasi", "Error")
 
     def __init__(self):
         set_app_id()
         super().__init__()
+        apply_theme(self)
         self.title(APP_NAME)
-        self.geometry("1280x660")
+        self.geometry("1360x800")
+        self.minsize(1120, 740)
         try:
             self.iconbitmap(default=ICON_FILE)
         except Exception:
@@ -4023,78 +4401,203 @@ class App(tk.Tk):
             self.auto_backup()
 
     # ---- UI
+    # ---- UI
+    def _nav(self, parent, glyph, text, cmd, danger=False):
+        b = ttk.Button(parent, text=f"{glyph}   {text}", command=cmd,
+                       style="NavDanger.TButton" if danger else "Nav.TButton")
+        b.pack(fill="x", padx=10, pady=0)
+        return b
+
+    def _cap(self, parent, text):
+        ttk.Label(parent, text=text, style="Cap.TLabel").pack(anchor="w", padx=22, pady=(11, 3))
+
     def build(self):
-        top = ttk.Frame(self, padding=4)
-        top.pack(fill="x")
-        ttk.Label(top, text="Akun API:").pack(side="left")
+        root = ttk.Frame(self)
+        root.pack(fill="both", expand=True)
+
+        # ================= SIDEBAR
+        side = ttk.Frame(root, style="Side.TFrame", width=236)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        ttk.Frame(root, width=1, style="Surface2.TFrame").pack(side="left", fill="y")
+
+        brand = ttk.Frame(side, style="Side.TFrame", padding=(20, 16, 16, 2))
+        brand.pack(fill="x")
+        logo = tk.Canvas(brand, width=38, height=38, bg=P["side"], highlightthickness=0)
+        logo.create_oval(1, 1, 37, 37, fill=P["accent"], outline="")
+        logo.create_polygon(15, 11, 15, 27, 28, 19, fill="#ffffff", outline="")
+        logo.create_oval(27, 2, 36, 11, fill=P["danger"], outline=P["side"], width=2)
+        logo.pack(side="left")
+        bt = ttk.Frame(brand, style="Side.TFrame")
+        bt.pack(side="left", padx=(12, 0))
+        ttk.Label(bt, text="Plive", style="Side.TLabel", font=F(16, True)).pack(anchor="w")
+        ttk.Label(bt, text=APP_NAME.replace("LiveStreamer ", "versi "), style="SideMuted.TLabel").pack(anchor="w")
+
+        self._cap(side, "AKUN AKTIF")
         self.acc_var = tk.StringVar()
         self.acc_disp = tk.StringVar()
         self.acc_map = {}
-        self.acc_cb = ttk.Combobox(top, textvariable=self.acc_disp, state="readonly", width=30)
-        self.acc_cb.pack(side="left", padx=4)
-        self.acc_cb.bind("<<ComboboxSelected>>", lambda e: self.acc_var.set(self.acc_map.get(self.acc_disp.get(), "")))
-        ttk.Button(top, text="Tambah Akun...", command=self.add_account).pack(side="left", padx=4)
-        ttk.Button(top, text="Ubah Nama...", command=self.rename_account).pack(side="left")
-        ttk.Button(top, text="Hapus Akun...", command=self.delete_account).pack(side="left", padx=(4, 0))
-        ttk.Button(top, text="Login / Tes", command=self.test_login).pack(side="left", padx=(4, 0))
-        ttk.Button(top, text="API YouTube...", command=self.api_manager).pack(side="left", padx=(4, 0))
-        ttk.Button(top, text="Stream Key...", command=lambda: self.channel_settings(tab=0)).pack(side="left", padx=(8, 2))
-        ttk.Button(top, text="Live Abadi...", command=lambda: self.channel_settings(tab=2)).pack(side="left", padx=2)
-        ttk.Button(top, text="Pengaturan Channel...", command=self.channel_settings).pack(side="left", padx=2)
-        self.auto_btn = ttk.Button(top, command=self.toggle_auto, width=22)
-        self.auto_btn.pack(side="right", padx=4)
+        self.acc_cb = ttk.Combobox(side, textvariable=self.acc_disp, state="readonly")
+        self.acc_cb.pack(fill="x", padx=18)
+        self.acc_info = ttk.Label(side, text="", style="SideMuted.TLabel", wraplength=196, justify="left")
+        self.acc_info.pack(anchor="w", padx=20, pady=(6, 0))
+        self.acc_cb.bind("<<ComboboxSelected>>", lambda e: (
+            self.acc_var.set(self.acc_map.get(self.acc_disp.get(), "")), self.update_acc_info()))
         self.refresh_accounts()
-        self.update_auto_btn()
 
-        mid = ttk.Frame(self)
-        mid.pack(fill="both", expand=True, padx=4)
+        self._cap(side, "AKUN")
+        self._nav(side, "\uff0b", "Tambah Akun...", self.add_account)
+        self._nav(side, "\u270e", "Ubah Nama...", self.rename_account)
+        self._nav(side, "\u2192", "Login / Tes", self.test_login)
+        self._nav(side, "\u2699", "API YouTube...", self.api_manager)
+        self._nav(side, "\u2715", "Hapus Akun...", self.delete_account, danger=True)
+        self._cap(side, "CHANNEL")
+        self._nav(side, "\u2692", "Stream Key...", lambda: self.channel_settings(tab=0))
+        self._nav(side, "\u221e", "Live Abadi...", lambda: self.channel_settings(tab=2))
+        self._nav(side, "\u2630", "Pengaturan Channel...", self.channel_settings)
+        self._cap(side, "DATA")
+        self._nav(side, "\u2193", "Import Backup", self.import_backup_ui)
+        self._nav(side, "\u2191", "Export Backup", self.export_backup_ui)
+
+        # bawah: Auto Live + meter
+        bottom = ttk.Frame(side, style="Side.TFrame", padding=(18, 0, 18, 18))
+        bottom.pack(side="bottom", fill="x")
+        ttk.Separator(bottom).pack(fill="x", pady=(0, 12))
+        ttk.Label(bottom, text="AUTO LIVE", style="Cap.TLabel").pack(anchor="w")
+        self.auto_state = ttk.Label(bottom, text="", style="SideMuted.TLabel", wraplength=196, justify="left")
+        self.auto_state.pack(anchor="w", pady=(2, 6))
+        self.auto_btn = ttk.Button(bottom, command=self.toggle_auto)
+        self.auto_btn.pack(fill="x")
+        self.update_auto_btn()
+        self.update_acc_info()
+
+        # ================= AREA UTAMA
+        main = ttk.Frame(root, padding=(24, 20, 24, 12))
+        main.pack(side="left", fill="both", expand=True)
+
+        head = ttk.Frame(main)
+        head.pack(fill="x")
+        hl = ttk.Frame(head)
+        hl.pack(side="left")
+        ttk.Label(hl, text="Jadwal Live", style="Title.TLabel").pack(anchor="w")
+        self.foot = ttk.Label(hl, text="", style="Muted.TLabel")
+        self.foot.pack(anchor="w", pady=(2, 0))
+        hr = ttk.Frame(head)
+        hr.pack(side="right")
+        self.clock_lbl = ttk.Label(hr, text="", style="Clock.TLabel")
+        self.clock_lbl.pack(anchor="e")
+        self.date_lbl = ttk.Label(hr, text="", style="Muted.TLabel")
+        self.date_lbl.pack(anchor="e")
+
+        cards = ttk.Frame(main)
+        cards.pack(fill="x", pady=(16, 14))
+        self.stat_live = StatCard(cards, "LIVE SEKARANG", P["ok"])
+        self.stat_wait = StatCard(cards, "MENUNGGU", P["info"])
+        self.stat_done = StatCard(cards, "SELESAI", P["accent"])
+        self.stat_err = StatCard(cards, "ERROR", P["danger"])
+        for i, c in enumerate((self.stat_live, self.stat_wait, self.stat_done, self.stat_err)):
+            cards.columnconfigure(i, weight=1, uniform="stat")
+            c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0 if i == 3 else 6))
+
+        tb = ttk.Frame(main)
+        tb.pack(fill="x", pady=(0, 10))
+        ttk.Button(tb, text="\uff0b  Tambah Jadwal", style="Accent.TButton", command=self.add).pack(side="left")
+        ttk.Frame(tb, width=10).pack(side="left")
+        for text, cmd, sty in [("Edit", self.edit, "Tool"), ("Duplikasi", self.dup, "Tool"),
+                               ("Hapus", self.delete, "ToolDanger")]:
+            ttk.Button(tb, text=text, command=cmd, style=f"{sty}.TButton").pack(side="left", padx=1)
+        ttk.Separator(tb, orient="vertical").pack(side="left", fill="y", padx=10, pady=4)
+        ttk.Button(tb, text="\u25b6  Start Sekarang", command=self.start_now, style="Tool.TButton").pack(side="left", padx=1)
+        ttk.Button(tb, text="\u25a0  Stop", command=self.stop, style="Tool.TButton").pack(side="left", padx=1)
+        ttk.Label(tb, text="Dobel klik = edit  \u00b7  klik kanan = menu", style="Muted.TLabel",
+                  font=F(9)).pack(side="right")
+
+        # --- status bawah
+        sbar = ttk.Frame(main)
+        sbar.pack(side="bottom", fill="x", pady=(10, 0))
+        ff = find_ffmpeg()
+        ttk.Label(sbar, style="Muted.TLabel", font=F(9),
+                  text=("\u25cf  ffmpeg siap" if ff else "\u25cf  ffmpeg TIDAK ditemukan - live tidak bisa jalan"),
+                  foreground=P["ok"] if ff else P["danger"]).pack(side="left")
+        for name, cap in (("ram", "RAM"), ("cpu", "CPU")):
+            lbl = ttk.Label(sbar, text="--", style="Muted.TLabel", font=F(9, mono=True), width=4, anchor="e")
+            lbl.pack(side="right")
+            bar = ttk.Progressbar(sbar, style="Meter.Horizontal.TProgressbar", maximum=100, mode="determinate", length=70)
+            bar.pack(side="right", padx=(6, 6))
+            ttk.Label(sbar, text=cap, style="Muted.TLabel", font=F(9)).pack(side="right")
+            ttk.Frame(sbar, width=14).pack(side="right")
+            setattr(self, name + "_lbl", lbl)
+            setattr(self, name + "_bar", bar)
+
+        pw = ttk.PanedWindow(main, orient="vertical")
+        pw.pack(fill="both", expand=True)
+
+        # --- tabel
+        tcard = tk.Frame(pw, bg=P["surface"], highlightthickness=1, highlightbackground=P["border"])
+        mid = ttk.Frame(tcard, style="Card.TFrame")
+        mid.pack(fill="both", expand=True, padx=1, pady=1)
         self.tree = ttk.Treeview(mid, columns=[c[0] for c in self.COLS], show="headings", selectmode="extended")
+        self.tree.configure(displaycolumns=[c[0] for c in self.COLS if c[0] != "channel"])
         for cid, text, w in self.COLS:
             self.tree.heading(cid, text=text, anchor="center" if cid == "aksi" else "w")
             self.tree.column(cid, width=w, anchor="center" if cid == "aksi" else "w",
-                             stretch=(cid != "aksi"), minwidth=w if cid == "aksi" else 20)
-        sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
+                             stretch=(cid != "aksi"), minwidth=w if cid == "aksi" else 30)
+        sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview, style="Card.Vertical.TScrollbar")
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="left", fill="y")
         for kind, (fg, bg, _) in STATUS_STYLE.items():
             for par in (0, 1):
                 self.tree.tag_configure(f"{kind}{par}", foreground=fg, background=bg or ROW_BG[par])
+        self.empty_lbl = ttk.Label(self.tree, style="Card.TLabel", justify="center", foreground=P["muted"],
+                                   text="Belum ada jadwal\nKlik  \uff0b Tambah Jadwal  untuk membuat live pertama.")
         self.daily_map = {}   # iid baris Mode Acak Harian (tanpa sesi) -> (akun, jam)
         self._ri = 0
-        self.tree.bind("<Double-1>", lambda e: self.edit())
+        self._kc = {}
+        self.collapsed = set()
+        self.tree.bind("<Double-1>", lambda e: None if str(self.tree.identify_row(e.y)).startswith("grp:") else self.edit())
         self.tree.bind("<Return>", lambda e: self.edit())
         self.tree.bind("<Delete>", lambda e: self.delete())
         self.tree.bind("<Control-a>", self.select_all)
         self.tree.bind("<Control-A>", self.select_all)
         self.tree.bind("<Button-3>", self.tree_menu)
+        self.tree.bind("<<TreeviewSelect>>", self.no_group_select)
+        self.tree.tag_configure("grp", background=P["surface2"], foreground=P["text"], font=F(10, True))
         self.tree.bind("<Button-1>", self.aksi_click, add="+")
         self.bind("<Control-n>", lambda e: self.add())
+        pw.add(tcard, weight=3)
 
-        bar = ttk.Frame(self, padding=4)
-        bar.pack(fill="x")
-        for text, cmd in [("Tambah", self.add), ("Edit", self.edit), ("Duplikasi", self.dup),
-                          ("Hapus", self.delete), ("Start Sekarang", self.start_now), ("Stop", self.stop),
-                          ("Import Backup", self.import_backup_ui), ("Export Backup", self.export_backup_ui)]:
-            ttk.Button(bar, text=text, command=cmd).pack(side="left", padx=2)
+        # --- log
+        lcard = tk.Frame(pw, bg=P["surface"], highlightthickness=1, highlightbackground=P["border"])
+        lh = ttk.Frame(lcard, style="Card.TFrame", padding=(14, 8, 10, 6))
+        lh.pack(fill="x")
+        ttk.Label(lh, text="LOG AKTIVITAS", style="CardCap.TLabel").pack(side="left")
+        ttk.Button(lh, text="Bersihkan", style="Mini.TButton", command=self.clear_log).pack(side="right")
+        ttk.Button(lh, text="Salin", style="Mini.TButton", command=self.copy_log).pack(side="right", padx=(0, 6))
+        lb = ttk.Frame(lcard, style="Card.TFrame")
+        lb.pack(fill="both", expand=True, padx=1, pady=(0, 1))
+        self.logbox = ScrolledText(lb, height=9, state="disabled", font=F(9, mono=True), wrap="word",
+                                   bg="#0a0e14", fg="#c3cedd", padx=14, pady=8, highlightthickness=0)
+        self.logbox.pack(fill="both", expand=True)
+        self.logbox.tag_configure("live", foreground=P["ok"], font=F(9, True, mono=True))
+        self.logbox.tag_configure("step", foreground="#7fb0ff", font=F(9, True, mono=True))
+        self.logbox.tag_configure("dim", foreground=P["faint"])
+        self.logbox.tag_configure("err", foreground="#ff9a9a", background="#2c1a1f")
+        self.logbox.tag_configure("warn", foreground=P["warn"])
+        self.logbox.tag_configure("ok", foreground="#6ee7b7")
+        pw.add(lcard, weight=1)
 
-        self.logbox = ScrolledText(self, height=11, state="disabled", font=("Consolas", 9))
-        self.logbox.pack(fill="both", padx=4, pady=4)
-        self.logbox.tag_configure("live", foreground="#e53935")
-        self.logbox.tag_configure("step", foreground="#1565c0", font=("Consolas", 9, "bold"))
-        self.logbox.tag_configure("dim", foreground="#9e9e9e")
-        self.logbox.tag_configure("err", foreground="#b71c1c", background="#fdecea")
-        self.logbox.tag_configure("warn", foreground="#e65100")
-        self.logbox.tag_configure("ok", foreground="#2e7d32")
-        fr = ttk.Frame(self)
-        fr.pack(fill="x", padx=6, pady=(0, 3))
-        self.foot = ttk.Label(fr, text="")
-        self.foot.pack(side="left", fill="x", expand=True)
-        self.clock_lbl = ttk.Label(fr, text="", font=("Consolas", 10, "bold"))
-        self.clock_lbl.pack(side="right")
-        self.sys_lbl = ttk.Label(fr, text="CPU: -- | RAM: --", foreground="#555")
-        self.sys_lbl.pack(side="right", padx=(0, 14))
         self.sys_tick()
+
+    def clear_log(self):
+        self.logbox.config(state="normal")
+        self.logbox.delete("1.0", "end")
+        self.logbox.config(state="disabled")
+
+    def copy_log(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.logbox.get("1.0", "end-1c"))
+
 
     def ask_login(self, url, holder):
         """Dipanggil dari thread login: tampilkan dialog tempel di thread utama, tunggu hasilnya."""
@@ -4112,7 +4615,12 @@ class App(tk.Tk):
         return res["v"]
 
     def update_auto_btn(self):
-        self.auto_btn.config(text="STOP Auto Live (sedang ON)" if self.auto_on() else "START Auto Live")
+        on = self.auto_on()
+        self.auto_btn.config(text="\u25a0   Hentikan Auto Live" if on else "\u25b6   Mulai Auto Live",
+                             style="Stop.TButton" if on else "Go.TButton")
+        self.auto_state.config(text="\u25cf  Aktif - jadwal berjalan otomatis" if on
+                               else "\u25cf  Nonaktif - jadwal tidak berjalan",
+                               foreground=P["ok"] if on else P["faint"])
 
     def toggle_auto(self):
         on = not self.auto_on()
@@ -4141,6 +4649,17 @@ class App(tk.Tk):
             self.acc_var.set(self.conf["accounts"][0] if self.conf["accounts"] else "")
         cur = self.acc_var.get()
         self.acc_disp.set(next((d for d, a in self.acc_map.items() if a == cur), ""))
+        self.update_acc_info()
+
+    def update_acc_info(self):
+        a = self.acc_var.get()
+        if not a:
+            self.acc_info.config(text="Belum ada akun - klik Tambah Akun", foreground=P["warn"])
+            return
+        st = token_state(a)
+        okk = st.startswith("sudah login")
+        self.acc_info.config(text=("\u25cf  " + st[0].upper() + st[1:]),
+                             foreground=P["ok"] if okk else P["warn"])
 
     def log_accounts(self):
         for a in self.conf["accounts"]:
@@ -4504,8 +5023,18 @@ class App(tk.Tk):
         """Tambah 1 baris tabel: status diberi ikon + warna, latar selang-seling."""
         st = values[-1]
         kind = status_kind(st)
-        vals = list(values[:-1]) + [f"{STATUS_STYLE[kind][2]} {st}", "\u25b8"]
-        self.tree.insert("", "end", iid=iid, values=vals, tags=(f"{kind}{self._ri % 2}",))
+        values = list(values)
+        values[0] = fmt_no(values[0])
+        values[4] = fmt_days(values[4])
+        values[7] = mask_key(values[7])
+        values[3] = fmt_video(values[3])
+        vals = list(values[:-1]) + [f"{STATUS_STYLE[kind][2]}  {st}", "\u22ef"]
+        grp = "grp:" + str(values[1])
+        if not self.tree.exists(grp):
+            self.tree.insert("", "end", iid=grp, values=[""] * len(self.COLS), tags=("grp",),
+                             open=grp not in self.collapsed)
+        self.tree.insert(grp, "end", iid=iid, values=vals, tags=(f"{kind}{self._ri % 2}",))
+        self._kc[kind] = self._kc.get(kind, 0) + 1
         self._ri += 1
 
     def daily_base(self, acc):
@@ -4550,7 +5079,11 @@ class App(tk.Tk):
         sel = self.tree.selection()
         self.tree.delete(*self.tree.get_children())
         self._ri = 0
+        self._kc = {}
         self.daily_map = {}
+        for g in self.tree.get_children():
+            if g.startswith("grp:") and not self.tree.item(g, "open"):
+                self.collapsed.add(g)
         today = dt.datetime.now().strftime("%Y-%m-%d")
         try:
             self.build_slot_plan()
@@ -4641,17 +5174,54 @@ class App(tk.Tk):
             self.put_row(rid, (
                 "\u221e", chan_name(acc)[:16], title, vid, "Live Abadi", ee.get("start") or "24 jam", "nonstop",
                 self.keys.get(rid, "") or self.planned_key({"api": acc, "copies": 1}), self.eternal_status(acc, rid)))
-        keep = [i for i in sel if self.tree.exists(i)]
+        self.finish_groups()
+        keep = [i for i in sel if self.tree.exists(i) and not i.startswith("grp:")]
         if keep:
             self.tree.selection_set(keep)
         live = sum(1 for v in self.rstat.values() if v == "LIVE")
         n_daily = sum(1 for a in self.conf["accounts"] if get_chan(a)["daily"]["on"])
-        dot = "\u25cf " if live else ""
-        auto = "ON" if self.auto_on() else "OFF"
-        self.foot.config(
-            foreground="#0a7d2c" if live else "#333333",
-            text=(f"{dot}Live aktif: {live}   |   Auto: {auto}   |   "
-                  f"Jadwal: {len(self.sessions)}   |   Acak harian: {n_daily} channel   |   Live abadi: {n_et}"))
+        kc = self._kc
+        total = self._ri
+        self.stat_live.set(live, "sedang tayang" if live else "tidak ada yang tayang")
+        self.stat_wait.set(kc.get("wait", 0) + kc.get("prep", 0),
+                           (f"{kc.get('prep', 0)} sedang disiapkan" if kc.get("prep") else "menunggu jam mulai"))
+        self.stat_done.set(kc.get("done", 0), "sudah jalan hari ini")
+        self.stat_err.set(kc.get("err", 0), "perlu dicek di log" if kc.get("err") else "semua aman")
+        self.foot.config(text=f"{total} baris   \u00b7   {len(self.sessions)} jadwal   \u00b7   "
+                              f"{n_daily} channel acak harian   \u00b7   {n_et} live abadi")
+        if total:
+            self.empty_lbl.place_forget()
+        else:
+            self.empty_lbl.place(relx=0.5, rely=0.5, anchor="center")
+
+    @staticmethod
+    def _time_key(v):
+        m = re.match(r"\s*(\d{1,2}):(\d{2})", str(v))
+        return (0, int(m.group(1)) * 60 + int(m.group(2))) if m else (1, 0)
+
+    def finish_groups(self):
+        """Urutkan baris tiap channel menurut jam, lalu isi ringkasan di baris judul grup."""
+        ti = [c[0] for c in self.COLS].index("time")
+        si = [c[0] for c in self.COLS].index("status")
+        for g in self.tree.get_children():
+            kids = list(self.tree.get_children(g))
+            kids.sort(key=lambda k: self._time_key(self.tree.set(k, "time")))
+            for n, k in enumerate(kids):
+                self.tree.move(k, g, n)
+            live = sum(1 for k in kids if self.tree.set(k, "status").lstrip("\u25cf ").startswith("LIVE"))
+            err = sum(1 for k in kids if "\u2716" in self.tree.set(k, "status"))
+            opened = self.tree.item(g, "open")
+            name = g[4:]
+            parts = [f"{len(kids)} jadwal"]
+            if live:
+                parts.append(f"{live} live")
+            if err:
+                parts.append(f"{err} error")
+            vals = [""] * len(self.COLS)
+            vals[2] = ("\u25be  " if opened else "\u25b8  ") + name.upper()
+            for j, p_ in enumerate(parts):
+                vals[3 + j] = p_
+            self.tree.item(g, values=vals)
 
     def current(self):
         sel = self.tree.selection()
@@ -4737,16 +5307,34 @@ class App(tk.Tk):
         return ids
 
     def select_all(self, e=None):
-        self.tree.selection_set(self.tree.get_children())
+        self.tree.selection_set([k for g in self.tree.get_children() for k in self.tree.get_children(g)])
         return "break"
+
+    def no_group_select(self, e=None):
+        sel = self.tree.selection()
+        if any(i.startswith("grp:") for i in sel):
+            self.tree.selection_set([i for i in sel if not i.startswith("grp:")])
+
+    def toggle_group(self, g):
+        opened = not self.tree.item(g, "open")
+        self.tree.item(g, open=opened)
+        (self.collapsed.discard if opened else self.collapsed.add)(g)
+        self.finish_groups()
 
     def sys_tick(self):
         try:
             cpu, ram = sys_usage()
-            self.sys_lbl.config(text=f"CPU: {cpu:.1f}% | RAM: {ram:.1f}%")
+            for name, val in (("cpu", cpu), ("ram", ram)):
+                getattr(self, name + "_lbl").config(text=f"{val:.0f}%")
+                bar = getattr(self, name + "_bar")
+                bar["value"] = val
+                bar.config(style=("MeterHot" if val >= 90 else "MeterWarn" if val >= 75 else "Meter")
+                           + ".Horizontal.TProgressbar")
         except Exception:
             pass
-        self.clock_lbl.config(text=dt.datetime.now().strftime("%H:%M:%S"))
+        now = dt.datetime.now()
+        self.clock_lbl.config(text=now.strftime("%H:%M:%S"))
+        self.date_lbl.config(text=date_id(now))
         if self.plan_dirty:
             self.plan_dirty = False
             try:
@@ -4759,14 +5347,18 @@ class App(tk.Tk):
         """Klik tombol ▸ di kolom Aksi -> menu aksi untuk baris itu."""
         if self.tree.identify_region(e.x, e.y) != "cell":
             return
-        if self.tree.identify_column(e.x) != f"#{len(self.COLS)}":
+        g = self.tree.identify_row(e.y)
+        if g and g.startswith("grp:"):
+            self.toggle_group(g)
+            return "break"
+        if self.tree.identify_column(e.x) != f"#{len(self.tree['displaycolumns'])}":
             return
         iid = self.tree.identify_row(e.y)
         if not iid:
             return
         self.tree.selection_set(iid)
         self.tree.focus(iid)
-        bx = self.tree.bbox(iid, f"#{len(self.COLS)}")
+        bx = self.tree.bbox(iid, f"#{len(self.tree['displaycolumns'])}")
         if bx:
             e.x_root, e.y_root = self.tree.winfo_rootx() + bx[0], self.tree.winfo_rooty() + bx[1] + bx[3]
         self.tree_menu(e)
