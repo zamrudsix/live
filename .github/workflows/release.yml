@@ -23,33 +23,25 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Unduh ffmpeg
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force vendor\ffmpeg | Out-Null
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
-          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg_x -Force
-          foreach ($n in 'ffmpeg.exe','ffprobe.exe') {
-            $f = Get-ChildItem ffmpeg_x -Recurse -Filter $n | Select-Object -First 1
-            Copy-Item $f.FullName "vendor\ffmpeg\$n"
-          }
-          dir vendor\ffmpeg
-
       - name: Build dengan PyInstaller
         run: >
           pyinstaller --noconfirm --onedir --windowed --name LiveStreamer
           --icon plive.ico
           --add-data "plive.ico;."
-          --add-binary "vendor\ffmpeg\ffmpeg.exe;."
-          --add-binary "vendor\ffmpeg\ffprobe.exe;."
           --collect-data googleapiclient
           livestreamer.py
 
-      - name: Zip hasil build
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Buat installer
         shell: pwsh
-        run: Compress-Archive -Path dist\LiveStreamer -DestinationPath "LiveStreamer-${{ github.ref_name }}.zip"
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" installer.iss
+          dir installer_out
 
       - name: Buat Release
         uses: softprops/action-gh-release@v2
         with:
-          files: LiveStreamer-${{ github.ref_name }}.zip
+          files: installer_out/LiveStreamer-Setup-*.exe
