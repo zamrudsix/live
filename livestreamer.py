@@ -965,6 +965,7 @@ def to_int(v, default=0):
 def default_chan():
     return {
         "keys": "", "keys_auto": False, "keys_count": 5,
+        "auto_on": bool(CONF.get("auto_on", True)),   # Auto Live per channel
         "daily": {"on": False, "hours": "", "min_ev": 8, "max_ev": 10,
                   "shift": 5, "per_hour": 1, "jitter": 15,
                   # tab 'Konten Live' (kosong / "(ikut sesi)" = ikut sesi yang dicentang Ikut Mode Acak Harian)
@@ -2516,15 +2517,41 @@ ETERNAL_NEXT = {}     # rid live abadi -> waktu paling cepat boleh nyala lagi
 PAUSED = set()        # rid live abadi yang di-Stop manual
 
 
+YT_RETRIES = 5        # retry otomatis (backoff) untuk error 5xx/backendError dari YouTube
+STREAM_CACHE = {}     # streamName(key) -> item liveStream, supaya tidak scan ratusan stream tiap start
+STREAM_CACHE_LOCK = threading.Lock()
+
+
 def find_stream(yt, key):
-    """Cari liveStream milik channel yang stream key-nya = key. None bila tidak ada."""
+    """Cari liveStream milik channel yang stream key-nya = key. None bila tidak ada.
+    Pakai cache + retry supaya tahan HTTP 500 sesaat dari YouTube."""
+    with STREAM_CACHE_LOCK:
+        cached = STREAM_CACHE.get(key)
+    if cached:
+        try:
+            r = yt.liveStreams().list(part="id,snippet,cdn", id=cached["id"],
+                                      maxResults=1).execute(num_retries=YT_RETRIES)
+            items = r.get("items", [])
+            if items and items[0].get("cdn", {}).get("ingestionInfo", {}).get("streamName") == key:
+                return items[0]
+        except Exception:
+            pass                     # cache tidak valid / gagal -> scan penuh di bawah
+        with STREAM_CACHE_LOCK:
+            STREAM_CACHE.pop(key, None)
     tok = None
+    found = None
     while True:
         r = yt.liveStreams().list(part="id,snippet,cdn", mine=True, maxResults=50,
-                                  pageToken=tok).execute()
+                                  pageToken=tok).execute(num_retries=YT_RETRIES)
         for it in r.get("items", []):
-            if it.get("cdn", {}).get("ingestionInfo", {}).get("streamName") == key:
-                return it
+            k = it.get("cdn", {}).get("ingestionInfo", {}).get("streamName")
+            if k:
+                with STREAM_CACHE_LOCK:
+                    STREAM_CACHE[k] = it
+            if k == key and found is None:
+                found = it
+        if found:
+            return found
         tok = r.get("nextPageToken")
         if not tok:
             return None
@@ -2562,20 +2589,92 @@ def create_stream_key(yt, api=None):
     return st
 
 
-def list_stream_keys(yt):
-    """Semua stream key reusable yang sudah ada di channel."""
-    out, tok = [], None
+def list_stream_keys(yt, out=None):
+    """Semua stream key reusable yang sudah ada di channel.
+    `out` (opsional): list yang diisi bertahap, jadi key yang sudah terkumpul tidak hilang
+    walau halaman berikutnya error (mis. HTTP 500 dari YouTube)."""
+    out = [] if out is None else out
+    tok = None
     while True:
-        r = yt.liveStreams().list(part="id,cdn,contentDetails", mine=True, maxResults=50,
-                                  pageToken=tok).execute()
+        try:
+            r = yt.liveStreams().list(part="id,cdn,contentDetails", mine=True, maxResults=50,
+                                      pageToken=tok).execute(num_retries=YT_RETRIES)
+        except Exception:
+            # Fallback: minta tanpa contentDetails (kadang bagian ini yang bikin backendError)
+            r = yt.liveStreams().list(part="id,cdn", mine=True, maxResults=50,
+                                      pageToken=tok).execute(num_retries=YT_RETRIES)
         for it in r.get("items", []):
             if it.get("contentDetails", {}).get("isReusable", True):
                 k = it.get("cdn", {}).get("ingestionInfo", {}).get("streamName")
-                if k:
+                if k and k not in out:
                     out.append(k)
         tok = r.get("nextPageToken")
         if not tok:
             return out
+
+
+def remove_keys_from_conf(api, gone):
+    """Buang stream key yang sudah dihapus dari daftar channel di config.json."""
+    gone = set(gone)
+    with CONF_KEYS_LOCK:
+        text = get_chan(api)["keys"]
+        kept = [ln for ln in text.splitlines() if ln.strip() not in gone]
+        CONF.setdefault("chan", {}).setdefault(api, {})["keys"] = "\n".join(kept).strip("\n")
+    with STREAM_CACHE_LOCK:
+        for k in gone:
+            STREAM_CACHE.pop(k, None)
+    if SAVE_CONF:
+        try:
+            SAVE_CONF()
+        except Exception:
+            pass
+
+
+def delete_all_streams(yt, api, prog):
+    """Hapus SEMUA liveStream (stream key) di channel, kecuali yang sedang dipakai live di app ini.
+    prog: dict yang diperbarui bertahap -> total, done, skipped, failed, deleted_keys, err, stop.
+    Biaya kuota YouTube: delete = 50 unit/stream (default kuota 10.000/hari ~ 200 stream)."""
+    items, tok = [], None
+    try:
+        while not prog.get("stop"):
+            prog["phase"] = f"Membaca daftar stream ({len(items)})..."
+            r = yt.liveStreams().list(part="id,cdn", mine=True, maxResults=50,
+                                      pageToken=tok).execute(num_retries=YT_RETRIES)
+            for it in r.get("items", []):
+                items.append((it["id"], it.get("cdn", {}).get("ingestionInfo", {}).get("streamName")))
+            tok = r.get("nextPageToken")
+            if not tok:
+                break
+    except Exception as e:
+        prog["err"] = f"Gagal membaca daftar (lanjut dengan {len(items)} yang terbaca): {e}"
+    prog["total"] = len(items)
+    for sid_, key in items:
+        if prog.get("stop"):
+            break
+        prog["phase"] = "Menghapus..."
+        with KEY_LOCK:
+            busy = (api, key) in KEYS_BUSY
+        if busy:
+            prog["skipped"] += 1
+            continue
+        try:
+            yt.liveStreams().delete(id=sid_).execute(num_retries=YT_RETRIES)
+            prog["done"] += 1
+            if key:
+                prog["deleted_keys"].append(key)
+        except Exception as e:
+            st = getattr(getattr(e, "resp", None), "status", None)
+            msg = str(e)
+            if st == 404:
+                prog["done"] += 1                 # sudah hilang
+                if key:
+                    prog["deleted_keys"].append(key)
+            elif "quotaExceeded" in msg or "rateLimitExceeded" in msg or "dailyLimitExceeded" in msg:
+                prog["err"] = "Kuota YouTube API habis - lanjutkan lagi besok / pakai API lain."
+                break
+            else:
+                prog["failed"] += 1               # mis. stream sedang dipakai broadcast
+    return prog
 
 
 def install_pillow():
@@ -2835,7 +2934,11 @@ class Runner:
                 use_key = None
             if use_key and not st:
                 log("Memakai stream key dari daftar channel...", sid)
-                st = find_stream(yt, use_key)
+                try:
+                    st = find_stream(yt, use_key)
+                except Exception as e:
+                    log(f"Gagal mencari stream key ({str(e)[:120]}) -> buat stream baru", sid)
+                    st = None
                 if not st:
                     log("Stream key tidak ditemukan di channel ini -> buat stream baru", sid)
                     with KEY_LOCK:
@@ -3731,6 +3834,8 @@ class ChannelDialog(tk.Toplevel):
         self.k_btn1.pack(side="left", padx=4)
         self.k_btn2 = ttk.Button(kb, text="Ambil key yang sudah ada di channel", command=self.fetch_keys)
         self.k_btn2.pack(side="left", padx=4)
+        self.k_btn3 = ttk.Button(kb, text="Hapus SEMUA key di channel", command=self.delete_all_keys)
+        self.k_btn3.pack(side="left", padx=4)
         self.k_msg = ttk.Label(t1, text="", foreground=gray)
         self.k_msg.pack(anchor="w")
         self.keys_box = ScrolledText(t1, height=11, width=70, wrap="none", undo=True)
@@ -3886,6 +3991,7 @@ class ChannelDialog(tk.Toplevel):
         """Jalankan job(yt) -> list key di thread; hasil ditambahkan ke kotak key."""
         self.k_btn1.config(state="disabled")
         self.k_btn2.config(state="disabled")
+        self.k_btn3.config(state="disabled")
         res = {"keys": [], "err": None, "done": False}
 
         def work():
@@ -3913,10 +4019,61 @@ class ChannelDialog(tk.Toplevel):
                 self.k_msg.config(text=msg)
                 self.k_btn1.config(state="normal")
                 self.k_btn2.config(state="normal")
+                self.k_btn3.config(state="normal")
             except tk.TclError:
                 pass
         self.k_msg.config(text="Menghubungi YouTube...")
         self.after(300, poll)
+
+    def delete_all_keys(self):
+        if not messagebox.askyesno(
+                "Hapus SEMUA key",
+                "Ini akan MENGHAPUS PERMANEN semua stream key (liveStream) di channel ini lewat YouTube API.\n\n"
+                "- Key yang sedang dipakai live di aplikasi ini dilewati.\n"
+                "- Key yang sedang dipakai di encoder lain / OBS akan berhenti berfungsi.\n"
+                "- Tiap hapus memakai 50 unit kuota API (default 10.000/hari ~ 200 key).\n\n"
+                "Lanjutkan?", icon="warning", parent=self):
+            return
+        if simpledialog.askstring("Konfirmasi", "Ketik HAPUS (huruf besar) untuk memastikan:",
+                                  parent=self) != "HAPUS":
+            return
+        for b in (self.k_btn1, self.k_btn2, self.k_btn3):
+            b.config(state="disabled")
+        prog = {"total": 0, "done": 0, "skipped": 0, "failed": 0, "deleted_keys": [],
+                "err": None, "stop": False, "phase": "Menghubungi YouTube...", "finished": False}
+
+        def work():
+            try:
+                delete_all_streams(get_service(self.api), self.api, prog)
+            except Exception as e:
+                prog["err"] = str(e)
+            if prog["deleted_keys"]:          # selalu bersihkan config, walau dialog sudah ditutup
+                remove_keys_from_conf(self.api, set(prog["deleted_keys"]))
+            prog["finished"] = True
+        threading.Thread(target=work, daemon=True).start()
+
+        def poll():
+            try:
+                if not prog["finished"]:
+                    self.k_msg.config(text=f"{prog['phase']}  terhapus {prog['done']}/{prog['total']}"
+                                           f"  | dilewati {prog['skipped']}  | gagal {prog['failed']}")
+                    return self.after(400, poll)
+                gone = set(prog["deleted_keys"])
+                if gone:
+                    left = [ln for ln in self.keys_box.get("1.0", "end-1c").splitlines()
+                            if ln.strip() not in gone]
+                    self.keys_box.delete("1.0", "end")
+                    self.keys_box.insert("1.0", "\n".join(left))
+                msg = (f"Selesai: {prog['done']} key dihapus, {prog['skipped']} dilewati (sedang dipakai), "
+                       f"{prog['failed']} gagal")
+                if prog["err"]:
+                    msg += f"  |  {prog['err']}"
+                self.k_msg.config(text=msg)
+                for b in (self.k_btn1, self.k_btn2, self.k_btn3):
+                    b.config(state="normal")
+            except tk.TclError:
+                prog["stop"] = True        # dialog ditutup -> hentikan penghapusan
+        self.after(400, poll)
 
     def gen_keys(self):
         n = max(1, min(50, to_int(self.k_count.get(), 1)))
@@ -3929,7 +4086,7 @@ class ChannelDialog(tk.Toplevel):
         self._keys_job(job, f"Dibuat {n} key")
 
     def fetch_keys(self):
-        self._keys_job(lambda yt, res: list_stream_keys(yt), "Diambil dari channel")
+        self._keys_job(lambda yt, res: list_stream_keys(yt, res["keys"]), "Diambil dari channel")
 
     def daily_values(self):
         return {"on": bool(self.d_on.get()), "hours": self.hours_box.get("1.0", "end-1c").strip(),
@@ -4469,8 +4626,9 @@ class App(tk.Tk):
         self.log_accounts()
         self.snapshot("mulai")
         self.auto_backup()
-        log("Auto Live: " + ("ON (jadwal, acak harian, live abadi berjalan)" if self.auto_on()
-                              else "OFF - tekan START Auto Live untuk mengaktifkan"))
+        for a in self.conf["accounts"]:
+            log(f"Auto Live [{chan_name(a)}]: " + ("ON (jadwal, acak harian, live abadi berjalan)" if self.auto_on(a)
+                                                   else "OFF - pilih channel lalu tekan Mulai Auto Live"))
 
     # ---- persistence
     def load_conf(self):
@@ -4516,8 +4674,10 @@ class App(tk.Tk):
         except Exception:
             pass
 
-    def auto_on(self):
-        return bool(self.conf.get("auto_on", True))
+    def auto_on(self, acc=None):
+        """Auto Live aktif untuk channel `acc` (default: channel yang sedang dipilih di sidebar)."""
+        acc = acc or self.acc_var.get()
+        return bool(get_chan(acc)["auto_on"]) if acc else False
 
     def load_data(self, path=DATA_FILE):
         if os.path.exists(path):
@@ -4751,26 +4911,41 @@ class App(tk.Tk):
         return res["v"]
 
     def update_auto_btn(self):
-        on = self.auto_on()
+        if not hasattr(self, "auto_btn"):
+            return
+        acc = self.acc_var.get()
+        if not acc:
+            self.auto_btn.config(text="\u25b6   Mulai Auto Live", style="Go.TButton", state="disabled")
+            self.auto_state.config(text="\u25cf  Pilih channel dulu", foreground=P["faint"])
+            return
+        on = self.auto_on(acc)
         self.auto_btn.config(text="\u25a0   Hentikan Auto Live" if on else "\u25b6   Mulai Auto Live",
-                             style="Stop.TButton" if on else "Go.TButton")
-        self.auto_state.config(text="\u25cf  Aktif - jadwal berjalan otomatis" if on
-                               else "\u25cf  Nonaktif - jadwal tidak berjalan",
+                             style="Stop.TButton" if on else "Go.TButton", state="normal")
+        nm = chan_name(acc)
+        self.auto_state.config(text=(f"\u25cf  [{nm}] Aktif - jadwal berjalan otomatis" if on
+                                     else f"\u25cf  [{nm}] Nonaktif - jadwal tidak berjalan"),
                                foreground=P["ok"] if on else P["faint"])
 
-    def toggle_auto(self):
-        on = not self.auto_on()
-        self.conf["auto_on"] = on
+    def toggle_auto(self, acc=None):
+        """START/STOP Auto Live hanya untuk SATU channel (default: channel yang dipilih)."""
+        acc = acc or self.acc_var.get()
+        if not acc:
+            return messagebox.showinfo("Info", "Pilih/tambah channel dulu")
+        on = not self.auto_on(acc)
+        self.conf.setdefault("chan", {}).setdefault(acc, {})["auto_on"] = on
         self.save_conf()
         self.update_auto_btn()
+        aid = chan_aid(acc)
         if on:
-            PAUSED.clear()
-            log("START Auto Live: jadwal, mode acak harian, dan live abadi aktif")
+            for rid in [r for r in PAUSED if aid in str(r)]:
+                PAUSED.discard(rid)
+            log(f"START Auto Live [{chan_name(acc)}]: jadwal, mode acak harian, dan live abadi channel ini aktif")
         else:
             for rid in list(RUNNING):
-                if rid.startswith("ET-"):
+                if rid.startswith("ET-") and aid in rid:
                     RUNNING[rid].stop()
-            log("STOP Auto Live: jadwal otomatis & live abadi dihentikan (live biasa yang sedang jalan dibiarkan sampai habis; tekan Stop untuk menghentikannya)")
+            log(f"STOP Auto Live [{chan_name(acc)}]: jadwal otomatis & live abadi channel ini dihentikan "
+                "(live biasa yang sedang jalan dibiarkan sampai habis; tekan Stop untuk menghentikannya)")
         self.refresh()
 
     def refresh_accounts(self):
@@ -4789,6 +4964,7 @@ class App(tk.Tk):
 
     def update_acc_info(self):
         a = self.acc_var.get()
+        self.update_auto_btn()
         if not a:
             self.acc_info.config(text="Belum ada akun - klik Tambah Akun", foreground=P["warn"])
             return
@@ -4927,6 +5103,7 @@ class App(tk.Tk):
         dlg = ChannelDialog(self, api, tab)
         if dlg.result:
             old = get_chan(api)["daily"]
+            dlg.result["auto_on"] = get_chan(api)["auto_on"]     # saklar Auto Live channel dipertahankan
             self.conf.setdefault("chan", {})[api] = dlg.result
             sched = ("on", "hours", "min_ev", "max_ev", "shift", "per_hour", "jitter")
             if any(dlg.result["daily"].get(k) != old.get(k) for k in sched):
@@ -5117,7 +5294,7 @@ class App(tk.Tk):
     def eternal_status(self, api, rid):
         if rid in self.rstat:
             return self.rstat[rid]
-        if not self.auto_on():
+        if not self.auto_on(api):
             return "Auto OFF"
         if rid in PAUSED:
             return "Dihentikan (Start Sekarang)"
@@ -5255,7 +5432,7 @@ class App(tk.Tk):
                 iid = f"{sid}@"
                 self.daily_map[iid] = (acc, None)
                 self.put_row(iid, ("~", chan_name(acc)[:16], title, vid, "Acak harian", "acak", dur, key0,
-                                   "Menunggu jadwal acak" if self.auto_on() else "Auto OFF"))
+                                   "Menunggu jadwal acak" if self.auto_on(acc) else "Auto OFF"))
                 continue
             for n, t in enumerate(times, 1):
                 tag = slot_tag(t)
@@ -5268,7 +5445,7 @@ class App(tk.Tk):
                 elif t in plan.get("done", []):
                     st, key = "Sudah jalan hari ini", key0
                 else:
-                    st, key = (f"Menunggu {t}" if self.auto_on() else "Auto OFF"), key0
+                    st, key = (f"Menunggu {t}" if self.auto_on(acc) else "Auto OFF"), key0
                 iid = f"{sid}@{t}"
                 self.daily_map[iid] = (acc, t)
                 self.put_row(iid, (f"~{n}", chan_name(acc)[:16], (f"[x{copies}] " if copies > 1 else "") + title, vid,
@@ -5591,10 +5768,10 @@ class App(tk.Tk):
         if et:
             PAUSED.discard(et[0])
             ETERNAL_NEXT.pop(et[0], None)
-            if not self.auto_on():
-                # Live Abadi hanya berjalan saat Auto Live aktif -> nyalakan otomatis, tidak perlu menekan tombol lain
-                log("Start Sekarang pada Live Abadi: Auto Live dinyalakan otomatis")
-                self.toggle_auto()
+            if not self.auto_on(et[1]):
+                # Live Abadi hanya berjalan saat Auto Live channel-nya aktif -> nyalakan otomatis
+                log(f"Start Sekarang pada Live Abadi: Auto Live [{chan_name(et[1])}] dinyalakan otomatis")
+                self.toggle_auto(et[1])
             return log("Live abadi akan dinyalakan sebentar lagi")
         s = self.current()
         if s:
@@ -5692,10 +5869,10 @@ class App(tk.Tk):
     def scheduler(self):
         while True:
             try:
-                if self.auto_on():
-                    now = dt.datetime.now()
-                    self.tick_weekly(now)
-                    for acc in list(self.conf["accounts"]):
+                now = dt.datetime.now()
+                self.tick_weekly(now)          # tiap sesi dicek Auto Live channel-nya sendiri
+                for acc in list(self.conf["accounts"]):
+                    if self.auto_on(acc):
                         self.tick_daily(acc, now)
                         self.tick_eternal(acc)
             except Exception as e:
@@ -5708,6 +5885,8 @@ class App(tk.Tk):
         for s in list(self.sessions):
             if s.get("daily"):
                 continue  # waktunya diatur Mode Acak Harian
+            if not self.auto_on(s.get("api")):
+                continue  # Auto Live channel ini sedang OFF
             if DAYS[now.weekday()] not in s["days"] or hhmm not in parse_times(s["start"])[0]:
                 continue
             key = f"{today} {hhmm}"
