@@ -1,7 +1,13 @@
 ﻿#!/usr/bin/env python3
 """
-LiveStreamer 1.0.13 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.14 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 1.0.14:
+- Kolom "Judul per negara" & "Deskripsi per negara" (format ### 🇺🇸 USA + blok ``` + spintax, sama
+  dengan Live Abadi) di Sesi Stream, Mode Acak Harian, dan Live Abadi. Dipakai sebagai CADANGAN: bila
+  Google Translate error (HTTP 429 dsb) untuk suatu bahasa, teks manual negara itu langsung dipakai. Negara yang
+  ditulis manual tetapi tidak dicentang di daftar bahasa tetap dipasang. Bisa dipakai tanpa auto translate.
 
 Baru di 1.0.13:
 - Auto Translate dibuat seperti Live Abadi: judul & deskripsi diterjemahkan saat live berjalan, tetapi
@@ -533,7 +539,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.13"
+APP_NAME = "LiveStreamer 1.0.14"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -916,9 +922,93 @@ def _cut_bytes(text, n):
     return text.encode("utf-8")[:n].decode("utf-8", "ignore")
 
 
-def build_localizations(yt, title, desc, langs, src, sid=None):
+# ----------------------------------------------------------------- judul/deskripsi per negara (manual)
+# Cadangan kalau Google Translate error: blok manual per negara dipakai langsung (format sama dengan Live Abadi):
+#   ### 🇺🇸 USA
+#   ```text
+#   {A|B} | {C|D}
+#   ```
+MANUAL_NAME_LANG = {"usa": "en","united states": "en","uk": "en-GB","united kingdom": "en-GB","canada": "en-CA","australia": "en-AU","new zealand": "en-NZ","ireland": "en-IE","india": "en","singapore": "en","philippines": "en","south africa": "en","russia": "ru","россия": "ru","germany": "de","deutschland": "de","france": "fr","spain": "es","italy": "it","portugal": "pt","brazil": "pt-BR","mexico": "es","netherlands": "nl","belgium": "nl","poland": "pl","ukraine": "uk","turkey": "tr","türkiye": "tr","japan": "ja","south korea": "ko","korea": "ko","china": "zh-CN","taiwan": "zh-TW","vietnam": "vi","thailand": "th","indonesia": "id","malaysia": "ms","arabic": "ar","saudi arabia": "ar","egypt": "ar","uae": "ar","hindi": "hi","filipino": "fil","tagalog": "fil","switzerland": "de","swiss": "de","sweden": "sv","norway": "no","denmark": "da","finland": "fi","czech republic": "cs","czechia": "cs","czech": "cs","greece": "el","romania": "ro","hungary": "hu","israel": "he","afrikaans": "af","amharic": "am","azerbaijani": "az","belarusian": "be","bulgarian": "bg","bengali": "bn","bosnian": "bs","catalan": "ca","estonian": "et","basque": "eu","persian": "fa","farsi": "fa","galician": "gl","gujarati": "gu","hebrew": "he","croatian": "hr","armenian": "hy","icelandic": "is","georgian": "ka","kazakh": "kk","khmer": "km","kannada": "kn","kyrgyz": "ky","lao": "lo","lithuanian": "lt","latvian": "lv","macedonian": "mk","malayalam": "ml","mongolian": "mn","marathi": "mr","burmese": "my","myanmar": "my","nepali": "ne","punjabi": "pa","serbian": "sr","sinhala": "si","slovak": "sk","slovenian": "sl","albanian": "sq","swahili": "sw","tamil": "ta","telugu": "te","urdu": "ur","uzbek": "uz","zulu": "zu","welsh": "cy","irish": "ga","mexican spanish": "es-MX","latin america": "es-419","canadian french": "fr-CA","hong kong": "zh-TW"}
+MANUAL_FLAG_LANG = {"RU":"ru","US":"en","GB":"en-GB","CA":"en-CA","AU":"en-AU","NZ":"en-NZ","IE":"en-IE","IN":"hi","SG":"en","PH":"en","ZA":"en","DE":"de","FR":"fr","ES":"es","IT":"it","PT":"pt","BR":"pt-BR","MX":"es","JP":"ja","KR":"ko","CN":"zh-CN","TW":"zh-TW","ID":"id","MY":"ms","VN":"vi","TH":"th","TR":"tr","UA":"uk","PL":"pl","NL":"nl","SE":"sv","NO":"no","DK":"da","FI":"fi","SA":"ar","EG":"ar","AE":"ar","CH":"de","HK":"zh-TW"}
+
+STUDIO_CODES = set("en en-GB id ms de fr fr-CA es es-MX es-419 pt pt-BR it nl ja ko zh-CN zh-TW zh-Hans zh-Hant ru vi th tr "
+                   "pl uk ar hi fil cs da fi sv no af am az be bg bn bs ca el et eu fa gl gu he hr hu hy is ka kk km kn ky "
+                   "lo lt lv mk ml mn mr my ne pa ro si sk sl sq sr sw ta te ur uz zu cy iw".split())
+_LOC_FIX = {"en-us": "en", "en-au": "en", "en-ca": "en", "en-nz": "en", "en-ie": "en", "en-in": "en", "en-sg": "en",
+            "en-ph": "en", "en-za": "en", "en-gb": "en-GB", "pt-pt": "pt", "pt-br": "pt-BR", "es-mx": "es-MX",
+            "zh": "zh-CN", "zh-cn": "zh-CN", "zh-tw": "zh-TW", "fr-ca": "fr-CA", "iw": "he"}
+
+
+def norm_loc_code(code):
+    """en-AU/CA/NZ/IE digabung ke English, UK tetap en-GB (sama dengan Live Abadi)."""
+    k = (code or "id").strip().replace("_", "-")
+    low = k.lower()
+    if low in _LOC_FIX:
+        return _LOC_FIX[low]
+    parts = low.split("-")
+    return parts[0] + "-" + parts[1].upper() if len(parts) >= 2 else low
+
+
+def _header_lang(header):
+    h = re.sub(r"^\s*#+\s*", "", header or "").strip()
+    m = re.match(r"^([\U0001F1E6-\U0001F1FF]{2})", h)
+    if m:
+        iso = "".join(chr(ord(c) - 0x1F1E6 + 65) for c in m.group(1))
+        if iso in MANUAL_FLAG_LANG:
+            return MANUAL_FLAG_LANG[iso]
+    name = re.sub(r"^[\U0001F1E6-\U0001F1FF]{2}\s*", "", h).strip().lower()
+    return MANUAL_NAME_LANG.get(name)
+
+
+def parse_country_blocks(text):
+    """'### 🇩🇪 Germany' + blok ``` -> [{'name','lang','text'}]. Header yang bahasanya tidak dikenal dilewati."""
+    text = (text or "").strip()
+    out = []
+    if not text:
+        return out
+    for m in re.finditer(r"(?:^|\n)\s*(?:#{1,6}\s*)?([^\n`]+?)\s*\n\s*```[^\n]*\n([\s\S]*?)\n\s*```", text):
+        header, body = m.group(1).strip(), m.group(2).strip()
+        lang = _header_lang(header)
+        if body and lang:
+            name = re.sub(r"^[\U0001F1E6-\U0001F1FF]{2}\s*", "", re.sub(r"^\s*#+\s*", "", header)).strip()
+            out.append({"name": name or lang, "lang": lang, "text": body})
+    return out
+
+
+def manual_localizations(man_t, man_d, supported, default):
+    """Spin + pasangkan judul & deskripsi per negara. Return {kode_youtube: {title, description}}, daftar dilewati."""
+    def yt_ok(code):
+        return (code in supported) if supported else (code in STUDIO_CODES)
+
+    tb, db = parse_country_blocks(man_t), parse_country_blocks(man_d)
+    res, skipped = {}, []
+    for blk in (tb or db):
+        code = norm_loc_code(blk["lang"])
+        if not yt_ok(code):
+            alt = next((c for c in YT_LANG_ALIAS.get(code, []) if yt_ok(c)), None)
+            code = alt
+        if not code:
+            skipped.append(blk["name"])
+            continue
+        if code == default or code in res:
+            continue
+        other = db if tb else tb
+        pair = next((x for x in other if x["name"] == blk["name"]), None) or \
+            next((x for x in other if norm_loc_code(x["lang"]) == norm_loc_code(blk["lang"])), None)
+        t = spin(blk["text"]).strip() if tb else spin(pair["text"]).strip() if pair else ""
+        d = (spin(pair["text"]).strip() if pair else "") if tb else spin(blk["text"]).strip()
+        if not t:
+            continue
+        res[code] = {"title": t[:100], "description": _cut_bytes(d or t, 4900)}
+    return res, skipped
+
+
+
+def build_localizations(yt, title, desc, langs, src, sid=None, man_t="", man_d=""):
     """Terjemahkan judul & deskripsi ke daftar bahasa. Return (defaultLanguage, {kode_youtube: {title, description}}).
-    Hanya bahasa yang dikenal YouTube (i18nLanguages) yang dipakai."""
+    Hanya bahasa yang dikenal YouTube (i18nLanguages) yang dipakai.
+    Teks manual per negara (man_t / man_d) = cadangan: dipakai bila terjemahan otomatis gagal, dan untuk
+    negara yang ditulis manual tetapi tidak dicentang di daftar bahasa."""
     supported = None
     try:
         items = yt.i18nLanguages().list(part="snippet", hl="en_US").execute().get("items", [])
@@ -943,24 +1033,48 @@ def build_localizations(yt, title, desc, langs, src, sid=None):
         log("Auto translate: bahasa tidak didukung YouTube, dilewati: " + ", ".join(skipped), sid)
     sl = GTX_LANG.get(src, src)
 
+    manual, m_skip = {}, []
+    if (man_t or "").strip() or (man_d or "").strip():
+        manual, m_skip = manual_localizations(man_t, man_d, supported, default)
+        log(f"Teks manual per negara: {len(manual)} bahasa terbaca"
+            + (f" (dilewati: {', '.join(m_skip)})" if m_skip else ""), sid)
+
     def one(item):
         yc, code = item
-        try:
-            t = translate_text(title, code, sl)
-            d = translate_text(desc, code, sl) if desc.strip() else ""
-            if not t:
-                return yc, None
-            return yc, {"title": t[:100], "description": _cut_bytes(d, 4900)}
-        except Exception as e:
-            log(f"Auto translate {code} gagal: {e}", sid)
+        m = manual.get(yc) or {}
+        t = d = ""
+        if code:
+            try:
+                t = translate_text(title, code, sl)
+                d = translate_text(desc, code, sl) if desc.strip() else ""
+            except Exception as e:
+                if m:
+                    log(f"Auto translate {code} gagal ({str(e)[:80]}) -> pakai teks manual {yc}", sid)
+                else:
+                    log(f"Auto translate {code} gagal: {e}", sid)
+        if not t:
+            t = m.get("title", "")
+        if not d:
+            d = m.get("description", "")
+        if not t:
             return yc, None
+        return yc, {"title": t[:100], "description": _cut_bytes(d, 4900)}
 
+    jobs = dict(targets)
+    for yc in manual:
+        jobs.setdefault(yc, None)      # negara manual yang tidak dicentang: pakai teks manual saja
     loc = {}
     with ThreadPoolExecutor(max_workers=5) as ex:
-        for yc, v in ex.map(one, list(targets.items())):
+        for yc, v in ex.map(one, list(jobs.items())):
             if v:
                 loc[yc] = v
     return default, loc
+
+
+def tr_active(d):
+    """Terjemahan aktif bila Auto Translate dicentang + ada bahasa, atau ada teks manual per negara."""
+    return bool((d.get("tr_on") and d.get("tr_langs")) or (d.get("tr_title") or "").strip()
+                or (d.get("tr_desc") or "").strip())
 
 
 def new_session():
@@ -972,7 +1086,7 @@ def new_session():
         "desc": "", "category": "Film & Animasi", "tags": "",
         "days": list(DAYS), "start": "12:00", "hours": 1, "minutes": 0,
         "nonstop": False, "privacy": "public", "last_run": "", "daily": False,
-        "copies": 1, "tr_on": False, "tr_src": "id", "tr_langs": [],
+        "copies": 1, "tr_on": False, "tr_src": "id", "tr_langs": [], "tr_title": "", "tr_desc": "",
         "hours_max": 0, "minutes_max": 0, "end_early": 0,
     }
 
@@ -996,8 +1110,9 @@ def default_chan():
                   "c_thumb_mode": "RandomFromFolder", "c_thumb_src": "", "c_category": FOLLOW,
                   "c_tags": "", "c_privacy": FOLLOW, "c_dur_on": False, "c_hours": 1, "c_minutes": 0,
                   "c_nonstop": False, "c_copies": 0,
-                  "tr_on": False, "tr_src": "id", "tr_langs": []},
+                  "tr_on": False, "tr_src": "id", "tr_langs": [], "tr_title": "", "tr_desc": ""},
         "eternal": {"on": False, "title": "", "desc": "", "tr_on": False, "tr_src": "id", "tr_langs": [],
+                    "tr_title": "", "tr_desc": "",
                     "video_mode": "GDriveFile", "video_src": "",
                     "thumb_mode": "GDriveFile", "thumb_src": "",
                     "category": "Musik", "tags": "", "privacy": "public",
@@ -2823,16 +2938,21 @@ class Runner:
     TR_DELAYS = [20, 60, 180, 600, 1800, 3600]
     TR_MAX_PUT = 4
 
+    def _tr_build(self, yt, title, desc):
+        s = self.s
+        langs = list(s.get("tr_langs") or []) if s.get("tr_on") else []
+        return build_localizations(yt, title, desc, langs, s.get("tr_src") or "id", s["id"],
+                                   s.get("tr_title", ""), s.get("tr_desc", ""))
+
     def prepare_translations(self, title, desc):
         """Thread: terjemahkan judul & deskripsi saat live berjalan (tidak memakai kuota update)."""
         sid = self.s["id"]
         try:
-            langs = list(self.s.get("tr_langs") or [])
-            src = self.s.get("tr_src") or "id"
-            log(f"Auto translate: menerjemahkan ke {len(langs)} bahasa (bahasa asli: {src}). "
+            n = len(self.s.get("tr_langs") or []) if self.s.get("tr_on") else 0
+            log(f"Auto translate: menerjemahkan ke {n} bahasa (bahasa asli: {self.s.get('tr_src') or 'id'}). "
                 "Dipasang ke YouTube setelah live selesai.", sid)
             yt = get_service(self.s["api"], False)
-            self.tr_data = build_localizations(yt, title, desc, langs, src, sid)
+            self.tr_data = self._tr_build(yt, title, desc)
             log(f"Auto translate: {len(self.tr_data[1])} terjemahan siap, menunggu live selesai", sid)
         except Exception as e:
             log(f"Auto translate: persiapan gagal ({e}), dicoba lagi setelah live selesai", sid)
@@ -2871,8 +2991,7 @@ class Runner:
                 try:
                     yt = get_service(self.s["api"], False)
                     if not self.tr_data or not self.tr_data[1]:
-                        langs = list(self.s.get("tr_langs") or [])
-                        self.tr_data = build_localizations(yt, title, desc, langs, self.s.get("tr_src") or "id", sid)
+                        self.tr_data = self._tr_build(yt, title, desc)
                     default, loc = self.tr_data
                     if not loc:
                         return log("Auto translate: tidak ada terjemahan yang berhasil dibuat", sid)
@@ -3103,7 +3222,7 @@ class Runner:
                 if first:
                     log("ffmpeg jalan, stream dikirim ke YouTube (video asli, tanpa encode)", sid)
                     ui_q.put((sid, "LIVE", None))
-                    if s.get("tr_on") and s.get("tr_langs"):
+                    if tr_active(s):
                         self.tr_args = (title, desc, tags, CATEGORIES.get(s["category"], "1"))
                         threading.Thread(target=self.prepare_translations, daemon=True,
                                          args=self.tr_args[:2]).start()
@@ -3322,7 +3441,7 @@ class LangDialog(tk.Toplevel):
 class TranslateRow(ttk.Frame):
     """Baris ringkas Auto Translate: centang + bahasa asli + tombol 'Pilih bahasa...'."""
 
-    def __init__(self, parent, on=False, src="id", langs=()):
+    def __init__(self, parent, on=False, src="id", langs=(), man_t="", man_d=""):
         super().__init__(parent)
         self.on = tk.BooleanVar(value=bool(on))
         self.langs = [c for _, c in LANGS if c in (langs or [])]
@@ -3335,6 +3454,25 @@ class TranslateRow(ttk.Frame):
         ttk.Button(self, text="Pilih bahasa...", command=self.pick).grid(row=1, column=2, padx=4, pady=(2, 0))
         self.info = ttk.Label(self, foreground=MUTED)
         self.info.grid(row=1, column=3, sticky="w", pady=(2, 0))
+        # Cadangan manual per negara (format sama dengan Live Abadi): dipakai bila Google Translate error
+        ttk.Label(self, text="Judul per negara", font=("Segoe UI", 9, "bold")).grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(self, foreground=MUTED, text="format ### \U0001F1FA\U0001F1F8 USA + spintax \u00b7 cadangan bila auto translate error"
+                  ).grid(row=2, column=2, columnspan=2, sticky="w", pady=(8, 0))
+        self.man_t = ScrolledText(self, height=5, width=70, wrap="word", undo=True)
+        self.man_t.grid(row=3, column=0, columnspan=4, sticky="ew")
+        self.man_t.insert("1.0", man_t or "")
+        ttk.Label(self, text="Deskripsi per negara", font=("Segoe UI", 9, "bold")).grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        ttk.Label(self, foreground=MUTED, text="format sama \u00b7 bahasa ikut negara"
+                  ).grid(row=4, column=2, columnspan=2, sticky="w", pady=(8, 0))
+        self.man_d = ScrolledText(self, height=5, width=70, wrap="word", undo=True)
+        self.man_d.grid(row=5, column=0, columnspan=4, sticky="ew")
+        self.man_d.insert("1.0", man_d or "")
+        ttk.Label(self, foreground=MUTED, wraplength=640, justify="left", text=(
+            "Blok manual dipakai langsung bila terjemahan otomatis gagal (HTTP error), dan untuk negara yang "
+            "ditulis di sini walau tidak dicentang di daftar bahasa. Judul & deskripsi dipasangkan lewat nama/bahasa "
+            "negara. Kosong = hanya auto translate.")).grid(row=6, column=0, columnspan=4, sticky="w", pady=(2, 0))
         self.upd()
 
     def pick(self):
@@ -3356,7 +3494,9 @@ class TranslateRow(ttk.Frame):
         return m.group(1) if m else "id"
 
     def get(self):
-        return {"tr_on": bool(self.on.get()), "tr_src": self.src_code(), "tr_langs": list(self.langs)}
+        return {"tr_on": bool(self.on.get()), "tr_src": self.src_code(), "tr_langs": list(self.langs),
+                "tr_title": self.man_t.get("1.0", "end-1c").strip(),
+                "tr_desc": self.man_d.get("1.0", "end-1c").strip()}
 
 
 class ContentForm(ttk.Frame):
@@ -3434,7 +3574,7 @@ class ContentForm(ttk.Frame):
         ttk.Label(cf, foreground=MUTED, text="  live per event (0 = ikut sesi); tiap live butuh 1 stream key berbeda"
                   ).pack(side="left")
         r += 1
-        self.tr = TranslateRow(self, d.get("tr_on"), d.get("tr_src", "id"), d.get("tr_langs"))
+        self.tr = TranslateRow(self, d.get("tr_on"), d.get("tr_src", "id"), d.get("tr_langs"), d.get("tr_title", ""), d.get("tr_desc", ""))
         self.tr.grid(row=r, column=0, columnspan=4, sticky="w", **pad)
         self.tp = ThumbPreview(self, lambda: (self.api, self.tm.get(), self.ts.get().strip()))
         self.tp.grid(row=1, column=4, rowspan=8, sticky="n", padx=8, pady=3)
@@ -3637,7 +3777,7 @@ class SessionDialog(tk.Toplevel):
         b = card("\u21c4", "Terjemahan Otomatis",
                  "Judul dan deskripsi diterjemahkan ke banyak bahasa supaya video muncul di pencarian global.",
                  "#c084fc")
-        self.tr = TranslateRow(b, d.get("tr_on"), d.get("tr_src", "id"), d.get("tr_langs"))
+        self.tr = TranslateRow(b, d.get("tr_on"), d.get("tr_src", "id"), d.get("tr_langs"), d.get("tr_title", ""), d.get("tr_desc", ""))
         self.tr.grid(row=0, column=0, columnspan=4, sticky="w", pady=4)
 
         # ---------- 5. Jadwal
@@ -4096,7 +4236,7 @@ class ChannelDialog(tk.Toplevel):
                      state="readonly", width=12).grid(row=r, column=1, sticky="w", **pad)
         r += 1
         ttk.Label(t3, text="Translate").grid(row=r, column=0, sticky="nw", **pad)
-        self.e_tr = TranslateRow(t3, ee.get("tr_on"), ee.get("tr_src", "id"), ee.get("tr_langs"))
+        self.e_tr = TranslateRow(t3, ee.get("tr_on"), ee.get("tr_src", "id"), ee.get("tr_langs"), ee.get("tr_title", ""), ee.get("tr_desc", ""))
         self.e_tr.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
 
         nb.select(tab)
@@ -5596,8 +5736,9 @@ class App(tk.Tk):
             c["nonstop"] = bool(d["c_nonstop"])
         if to_int(d["c_copies"], 0) >= 1:
             c["copies"] = min(50, to_int(d["c_copies"], 1))
-        if d.get("tr_on") and d.get("tr_langs"):
-            c.update(tr_on=True, tr_src=d.get("tr_src") or "id", tr_langs=list(d["tr_langs"]))
+        if tr_active(d):
+            c.update(tr_on=bool(d.get("tr_on")), tr_src=d.get("tr_src") or "id", tr_langs=list(d.get("tr_langs") or []),
+                     tr_title=d.get("tr_title", ""), tr_desc=d.get("tr_desc", ""))
         return c
 
     def standalone_daily(self, acc):
@@ -6318,7 +6459,8 @@ class App(tk.Tk):
         s = new_session()
         s.update(id="ET-" + chan_aid(acc), channel="Live Abadi", api=acc, nonstop=True,
                  privacy=ee["privacy"], category=ee["category"], tags=ee["tags"], _eternal=True,
-                 tr_on=bool(ee.get("tr_on")), tr_src=ee.get("tr_src") or "id", tr_langs=list(ee.get("tr_langs") or []))
+                 tr_on=bool(ee.get("tr_on")), tr_src=ee.get("tr_src") or "id", tr_langs=list(ee.get("tr_langs") or []),
+                 tr_title=ee.get("tr_title", ""), tr_desc=ee.get("tr_desc", ""))
         for k, fb in (("title", "title_src"), ("desc", "desc")):
             v = ee[k]
             s[fb] = v if v.strip() else (base.get(fb, "") if base else "")
