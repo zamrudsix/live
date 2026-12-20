@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LiveStreamer 0.6.0 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.6 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
 
 Baru di 0.6.0 (tampilan):
@@ -185,6 +185,13 @@ P = {   # palet warna (tema gelap)
 MUTED, FAINT, DANGER, SUCCESS, WARN = P["muted"], P["faint"], P["danger"], P["ok"], P["warn"]
 UI_FONT = "TkDefaultFont"
 MONO_FONT = "TkFixedFont"
+
+
+def blend(c1, c2, t):
+    """Campur dua warna hex (#rrggbb): t=0 -> c1, t=1 -> c2. Dipakai untuk latar ikon yang lembut."""
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
 def F(size=10, bold=False, mono=False):
@@ -503,7 +510,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 0.6.0"
+APP_NAME = "LiveStreamer 1.0.6"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -2659,6 +2666,22 @@ class Runner:
                     "Kelayakan fitur > fitur tingkat menengah) supaya thumbnail custom bisa dipasang", sid)
             return False
 
+    def wait_schedule(self):
+        """Live yang punya jadwal (_sched_at): persiapan (media, judul) boleh duluan, tapi event YouTube
+        BARU dibuat saat waktunya tiba. Dipanggil tepat sebelum liveBroadcasts().insert."""
+        at = self.s.get("_sched_at")
+        if not at or time.time() >= at - 1:
+            return
+        sid = self.s["id"]
+        hhmm = dt.datetime.fromtimestamp(at).strftime("%H:%M")
+        log(f"Belum waktunya live: persiapan selesai, event YouTube baru dibuat pukul {hhmm}", sid)
+        ui_q.put((sid, f"Menunggu jadwal {hhmm}", None))
+        while time.time() < at - 1:
+            if self.stop_flag:
+                raise RuntimeError("Dibatalkan")
+            time.sleep(1)
+        ui_q.put((sid, "Menyiapkan...", None))
+
     def retry_thumb(self, yt, thumb):
         for _ in range(3):
             time.sleep(20)
@@ -2770,6 +2793,9 @@ class Runner:
             if self.stop_flag:
                 raise RuntimeError("Dibatalkan")
 
+            self.wait_schedule()
+            if self.stop_flag:
+                raise RuntimeError("Dibatalkan")
             start = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=15)).strftime("%Y-%m-%dT%H:%M:%SZ")
             log("Membuat event YouTube...", sid)
             b = yt.liveBroadcasts().insert(
@@ -3220,14 +3246,12 @@ class SessionDialog(tk.Toplevel):
         self.result = None
         self.data = dict(data)
         d = self.data
-        pad = {"padx": 6, "pady": 3}
         foot = ttk.Frame(self, style="Foot.TFrame", padding=(20, 12))
         foot.pack(side="bottom", fill="x")
         sc = ScrollFrame(self)
         sc.pack(fill="both", expand=True)
         f = sc.body
-        f.columnconfigure(2, weight=1)
-        r = 0
+        f.columnconfigure(0, weight=1)
 
         self.v = {k: tk.StringVar(value=str(d[k])) for k in self.STR_KEYS}
         self.v["hours"] = tk.IntVar(value=int(d["hours"]))
@@ -3239,27 +3263,121 @@ class SessionDialog(tk.Toplevel):
         self.v["minutes_max"] = tk.IntVar(value=max(0, to_int(d.get("minutes_max"), 0)))
         self.v["end_early"] = tk.IntVar(value=max(0, to_int(d.get("end_early"), 0)))
 
-        hint = ("Spintax: {a|b|c} bisa diketik langsung di Judul, Deskripsi, dan Tags (boleh bersarang). "
-                "Judul boleh beberapa baris: tiap live dipilih 1 baris acak lalu di-spin. "
-                "Google Drive: pilih mode GDriveFile / GDriveFolder lalu tempel link atau ID-nya. "
-                "Centang 'Ikut Mode Acak Harian' bila sesi ini dipakai Mode Acak Harian (Pengaturan Channel).")
-        ttk.Label(f, text=hint, foreground=MUTED, wraplength=620, justify="left"
-                  ).grid(row=r, column=0, columnspan=4, sticky="w", **pad)
-        r += 1
-        ttk.Label(f, text="Nama channel").grid(row=r, column=0, sticky="w", **pad)
-        ttk.Entry(f, textvariable=self.v["channel"]).grid(row=r, column=1, columnspan=3, sticky="ew", **pad)
-        r += 1
-        ttk.Label(f, text="Akun / API").grid(row=r, column=0, sticky="w", **pad)
-        ttk.Combobox(f, textvariable=self.v["api"], values=accounts, state="readonly"
-                     ).grid(row=r, column=1, columnspan=3, sticky="ew", **pad)
-        r += 1
+        # ---------- komponen tampilan: kartu bagian + label + petunjuk
+        row = [0]
 
-        def source_row(label, mode_key, src_key, modes, kind):
-            nonlocal r
-            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", **pad)
-            ttk.Combobox(f, textvariable=self.v[mode_key], values=modes, state="readonly", width=18
-                         ).grid(row=r, column=1, sticky="w", **pad)
-            ttk.Entry(f, textvariable=self.v[src_key]).grid(row=r, column=2, sticky="ew", **pad)
+        def card(icon, title, desc, color):
+            outer = tk.Frame(f, bg=P["bg"], highlightthickness=1, highlightbackground=P["border"])
+            outer.grid(row=row[0], column=0, sticky="ew", pady=6)
+            row[0] += 1
+            tk.Frame(outer, bg=color, width=4).pack(side="left", fill="y")
+            inner = ttk.Frame(outer, padding=(16, 12, 16, 14))
+            inner.pack(side="left", fill="both", expand=True)
+            head = ttk.Frame(inner)
+            head.pack(fill="x", pady=(0, 8))
+            tk.Label(head, text=icon, font=F(13, True), fg=color, bg=blend(P["bg"], color, 0.2),
+                     width=3, pady=3).pack(side="left", padx=(0, 12))
+            tx = ttk.Frame(head)
+            tx.pack(side="left", fill="x")
+            ttk.Label(tx, text=title, font=F(12, True)).pack(anchor="w")
+            ttk.Label(tx, text=desc, style="Muted.TLabel", wraplength=780, justify="left").pack(anchor="w")
+            ttk.Separator(inner).pack(fill="x", pady=(0, 6))
+            body = ttk.Frame(inner)
+            body.pack(fill="x")
+            body.columnconfigure(1, weight=1)
+            body.columnconfigure(0, minsize=150)
+            return body
+
+        def lab(body, r, text, sub="", top=False):
+            fr = ttk.Frame(body)
+            fr.grid(row=r, column=0, sticky="nw" if top else "w", padx=(0, 14), pady=5)
+            ttk.Label(fr, text=text, font=F(10, True)).pack(anchor="w")
+            if sub:
+                ttk.Label(fr, text=sub, foreground=MUTED, font=F(8)).pack(anchor="w")
+
+        def hint(body, r, text, col=1, span=3):
+            ttk.Label(body, text=text, foreground=MUTED, font=F(9), wraplength=640, justify="left"
+                      ).grid(row=r, column=col, columnspan=span, sticky="w", pady=(0, 6))
+
+        # ---------- judul halaman
+        hd = ttk.Frame(f)
+        hd.grid(row=row[0], column=0, sticky="ew", pady=(0, 4))
+        row[0] += 1
+        ttk.Label(hd, text="Sesi Stream", font=F(17, True)).pack(anchor="w")
+        ttk.Label(hd, style="Muted.TLabel", wraplength=860, justify="left", text=(
+            "Satu sesi = satu paket live: isi konten, media, dan jadwalnya. Pada jam mulai, aplikasi membuat event "
+            "YouTube, memasang thumbnail, lalu menyalakan stream secara otomatis.")).pack(anchor="w", pady=(2, 0))
+
+        # ---------- 1. Channel & Akun
+        b = card("\u25c9", "Channel & Akun",
+                 "Tentukan channel tujuan live dan akun Google (API) yang dipakai untuk membuat event.", P["accent"])
+        lab(b, 0, "Nama channel", "penanda di tabel utama")
+        ttk.Entry(b, textvariable=self.v["channel"]).grid(row=0, column=1, columnspan=3, sticky="ew", pady=5)
+        lab(b, 1, "Akun / API", "pemilik channel")
+        ttk.Combobox(b, textvariable=self.v["api"], values=accounts, state="readonly"
+                     ).grid(row=1, column=1, columnspan=3, sticky="ew", pady=5)
+        hint(b, 2, "Daftar akun diambil dari Pengaturan Channel. Pilih akun Google yang memiliki channel YouTube tujuan.")
+
+        # ---------- 2. Konten Live
+        b = card("\u270e", "Konten Live",
+                 "Judul, deskripsi, kategori, dan tag yang tampil di YouTube. Mendukung spintax {a|b|c} "
+                 "(boleh bersarang) agar tiap live berbeda.", P["info"])
+        lab(b, 0, "Judul", "boleh beberapa baris", top=True)
+        title_text = d["title_src"]
+        if d["title_mode"] == "RandomFromFile" and os.path.isfile(d["title_src"]):
+            try:  # sesi lama: muat isi file ke kotak judul
+                title_text = open(d["title_src"], encoding="utf-8-sig").read().strip()
+            except Exception:
+                pass
+        self.title_box = ScrolledText(b, height=4, width=60, wrap="word", undo=True)
+        self.title_box.insert("1.0", title_text)
+        self.title_box.edit_reset()
+        self.title_box.grid(row=0, column=1, columnspan=2, sticky="ew", pady=5)
+
+        def load_titles():
+            p = filedialog.askopenfilename(filetypes=[("Text", "*.txt")], parent=self)
+            if p:
+                try:
+                    txt = open(p, encoding="utf-8-sig").read().strip()
+                except Exception as ex:
+                    return messagebox.showerror("Error", str(ex), parent=self)
+                self.title_box.delete("1.0", "end")
+                self.title_box.insert("1.0", txt)
+        ttk.Button(b, text="Muat .txt", command=load_titles).grid(row=0, column=3, sticky="n", padx=(8, 0), pady=5)
+        hint(b, 1, "Satu baris = satu pilihan judul. Tiap live dipilih 1 baris secara acak, lalu di-spin.")
+        lab(b, 2, "Deskripsi", "teks di bawah video", top=True)
+        self.desc = ScrolledText(b, height=7, width=60, wrap="word", undo=True)
+        self.desc.insert("1.0", d["desc"])
+        self.desc.edit_reset()
+        self.desc.grid(row=2, column=1, columnspan=3, sticky="ew", pady=5)
+        hint(b, 3, "Maksimal sekitar 4.900 karakter. Spintax juga berlaku di sini.")
+        lab(b, 4, "Pratinjau acak", "coba hasil spintax")
+        tf = ttk.Frame(b)
+        tf.grid(row=4, column=1, columnspan=3, sticky="w", pady=5)
+        for text, which in (("Judul", "title"), ("Deskripsi", "desc"), ("Tags", "tags")):
+            ttk.Button(tf, text="\u21bb  " + text, style="Mini.TButton",
+                       command=lambda w=which: self.preview(w)).pack(side="left", padx=(0, 6))
+        lab(b, 5, "Kategori", "kategori video")
+        ttk.Combobox(b, textvariable=self.v["category"], values=list(CATEGORIES), state="readonly"
+                     ).grid(row=5, column=1, columnspan=3, sticky="ew", pady=5)
+        lab(b, 6, "Tags", "pisahkan dengan koma")
+        ttk.Entry(b, textvariable=self.v["tags"]).grid(row=6, column=1, columnspan=3, sticky="ew", pady=5)
+        lab(b, 7, "Privasi", "siapa yang bisa lihat")
+        ttk.Combobox(b, textvariable=self.v["privacy"], values=["public", "unlisted", "private"],
+                     state="readonly", width=14).grid(row=7, column=1, sticky="w", pady=5)
+        hint(b, 8, "public = semua orang  \u00b7  unlisted = hanya yang punya link  \u00b7  private = hanya Anda")
+
+        # ---------- 3. Media
+        b = card("\u25b6", "Media",
+                 "Video yang disiarkan dan thumbnail-nya. Bisa file, folder acak, atau Google Drive.", P["ok"])
+        b.columnconfigure(1, weight=0)
+        b.columnconfigure(2, weight=1)
+
+        def source_row(r, label, sub, mode_key, src_key, kind):
+            lab(b, r, label, sub)
+            ttk.Combobox(b, textvariable=self.v[mode_key], values=MEDIA_MODES, state="readonly", width=18
+                         ).grid(row=r, column=1, sticky="w", padx=(0, 8), pady=5)
+            ttk.Entry(b, textvariable=self.v[src_key]).grid(row=r, column=2, sticky="ew", pady=5)
 
             def browse():
                 m = self.v[mode_key].get()
@@ -3274,106 +3392,96 @@ class SessionDialog(tk.Toplevel):
                 if p:
                     self.v[src_key].set(p)
 
-            btn = ttk.Button(f, text="...", width=4, command=browse)
-            btn.grid(row=r, column=3, **pad)
+            btn = ttk.Button(b, text="...", width=4, command=browse)
+            btn.grid(row=r, column=3, padx=(8, 0), pady=5)
 
             def upd(*_):
                 m = self.v[mode_key].get()
                 btn.config(state="disabled" if (m == "Manual" or m.startswith("GDrive")) else "normal")
             self.v[mode_key].trace_add("write", upd)
             upd()
-            r += 1
 
-        ttk.Label(f, text="Judul").grid(row=r, column=0, sticky="nw", **pad)
-        title_text = d["title_src"]
-        if d["title_mode"] == "RandomFromFile" and os.path.isfile(d["title_src"]):
-            try:  # sesi lama: muat isi file ke kotak judul
-                title_text = open(d["title_src"], encoding="utf-8-sig").read().strip()
-            except Exception:
-                pass
-        self.title_box = ScrolledText(f, height=4, width=60, wrap="word", undo=True)
-        self.title_box.insert("1.0", title_text)
-        self.title_box.edit_reset()
-        self.title_box.grid(row=r, column=1, columnspan=2, sticky="ew", **pad)
-
-        def load_titles():
-            p = filedialog.askopenfilename(filetypes=[("Text", "*.txt")], parent=self)
-            if p:
-                try:
-                    txt = open(p, encoding="utf-8-sig").read().strip()
-                except Exception as ex:
-                    return messagebox.showerror("Error", str(ex), parent=self)
-                self.title_box.delete("1.0", "end")
-                self.title_box.insert("1.0", txt)
-        ttk.Button(f, text="Muat .txt", command=load_titles).grid(row=r, column=3, sticky="n", **pad)
-        r += 1
-        source_row("Video", "video_mode", "video_src", MEDIA_MODES, "video")
-        source_row("Thumbnail", "thumb_mode", "thumb_src", MEDIA_MODES, "img")
-        self.tp = ThumbPreview(f, lambda: (self.v["api"].get(), self.v["thumb_mode"].get(),
+        source_row(0, "Video", "sumber siaran", "video_mode", "video_src", "video")
+        source_row(1, "Thumbnail", "gambar sampul (maks 2 MB)", "thumb_mode", "thumb_src", "img")
+        hint(b, 2, "File = satu file  \u00b7  Folder = dipilih acak tiap live  \u00b7  GDriveFile / GDriveFolder = "
+                   "tempel link atau ID Google Drive. Video sebaiknya h264 + aac.", col=1, span=3)
+        self.tp = ThumbPreview(b, lambda: (self.v["api"].get(), self.v["thumb_mode"].get(),
                                            self.v["thumb_src"].get().strip()))
-        self.tp.grid(row=2, column=4, rowspan=7, sticky="n", padx=8, pady=3)
+        self.tp.grid(row=0, column=4, rowspan=4, sticky="n", padx=(16, 0), pady=3)
         self.v["thumb_src"].trace_add("write", lambda *_: self.after(500, self.tp.auto))
         self.after(300, self.tp.auto)
 
-        ttk.Label(f, text="Deskripsi").grid(row=r, column=0, sticky="nw", **pad)
-        self.desc = ScrolledText(f, height=7, width=60, wrap="word", undo=True)
-        self.desc.insert("1.0", d["desc"])
-        self.desc.edit_reset()
-        self.desc.grid(row=r, column=1, columnspan=3, sticky="ew", **pad)
-        r += 1
+        # ---------- 4. Terjemahan
+        b = card("\u21c4", "Terjemahan Otomatis",
+                 "Judul dan deskripsi diterjemahkan ke banyak bahasa supaya video muncul di pencarian global.",
+                 "#c084fc")
+        self.tr = TranslateRow(b, d.get("tr_on"), d.get("tr_src", "id"), d.get("tr_langs"))
+        self.tr.grid(row=0, column=0, columnspan=4, sticky="w", pady=4)
 
-        ttk.Label(f, text="Tes Spintax").grid(row=r, column=0, sticky="w", **pad)
-        tf = ttk.Frame(f)
-        tf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
-        for text, which in (("Judul", "title"), ("Deskripsi", "desc"), ("Tags", "tags")):
-            ttk.Button(tf, text=text, command=lambda w=which: self.preview(w)).pack(side="left", padx=2)
-        r += 1
-
-        ttk.Label(f, text="Kategori").grid(row=r, column=0, sticky="w", **pad)
-        ttk.Combobox(f, textvariable=self.v["category"], values=list(CATEGORIES), state="readonly"
-                     ).grid(row=r, column=1, columnspan=3, sticky="ew", **pad)
-        r += 1
-        ttk.Label(f, text="Tags (koma)").grid(row=r, column=0, sticky="w", **pad)
-        ttk.Entry(f, textvariable=self.v["tags"]).grid(row=r, column=1, columnspan=3, sticky="ew", **pad)
-        r += 1
-        ttk.Label(f, text="Translate").grid(row=r, column=0, sticky="nw", **pad)
-        self.tr = TranslateRow(f, d.get("tr_on"), d.get("tr_src", "id"), d.get("tr_langs"))
-        self.tr.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
-        r += 1
-
-        ttk.Label(f, text="Hari").grid(row=r, column=0, sticky="w", **pad)
-        dayf = ttk.Frame(f)
-        dayf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
+        # ---------- 5. Jadwal
+        b = card("\u25f7", "Jadwal Tayang",
+                 "Kapan live dinyalakan. Event YouTube baru dibuat tepat saat jam mulai tiba - bukan sebelumnya.",
+                 P["warn"])
+        lab(b, 0, "Hari", "hari tayang")
+        dayf = ttk.Frame(b)
+        dayf.grid(row=0, column=1, columnspan=3, sticky="w", pady=5)
         self.dayvars = {}
         for day in DAYS:
             var = tk.BooleanVar(value=day in d["days"])
             self.dayvars[day] = var
-            ttk.Checkbutton(dayf, text=day[:3], variable=var).pack(side="left")
-        ttk.Button(dayf, text="Semua", width=6,
+            ttk.Checkbutton(dayf, text=_DAY_ID.get(day[:3], day[:3]), variable=var).pack(side="left", padx=(0, 6))
+        ttk.Button(dayf, text="Semua", style="Mini.TButton",
                    command=lambda: [v.set(True) for v in self.dayvars.values()]).pack(side="left", padx=6)
-        r += 1
-
-        ttk.Label(f, text="Jam mulai\n(satu per baris)").grid(row=r, column=0, sticky="nw", **pad)
-        self.times_box = ScrolledText(f, height=5, width=10, wrap="word", undo=True)
+        lab(b, 1, "Jam mulai", "satu per baris", top=True)
+        tmf = ttk.Frame(b)
+        tmf.grid(row=1, column=1, columnspan=3, sticky="nw", pady=5)
+        self.times_box = ScrolledText(tmf, height=5, width=10, wrap="word", undo=True)
         self.times_box.insert("1.0", "\n".join(parse_times(d["start"])[0]) or d["start"])
         self.times_box.edit_reset()
-        self.times_box.grid(row=r, column=1, sticky="w", **pad)
-        ttk.Label(f, foreground=MUTED, justify="left", wraplength=420, text=(
-            "Isi banyak jam, contoh:\n16:21\n17:21\n24:11 (= 00:11)\n"
+        self.times_box.pack(side="left", anchor="n")
+        ttk.Label(tmf, foreground=MUTED, justify="left", wraplength=520, font=F(9), text=(
+            "Format 24 jam HH:MM, contoh:\n16:21\n17:21\n24:11 (= 00:11)\n"
             "Judul, deskripsi, video & thumbnail sesi ini dipakai di SEMUA jam itu "
-            "(judul & video diacak tiap live). Hari: sesuai centang Hari di atas.")
-        ).grid(row=r, column=2, columnspan=2, sticky="w", **pad)
-        r += 1
-        ttk.Label(f, text="Live serentak").grid(row=r, column=0, sticky="w", **pad)
-        cf = ttk.Frame(f)
-        cf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
-        ttk.Spinbox(cf, from_=1, to=50, textvariable=self.v["copies"], width=4).pack(side="left")
-        ttk.Label(cf, foreground=MUTED, text="  live dinyalakan bersamaan pada jam mulai, tiap live 1 stream key berbeda "
-                  "(atur key di Pengaturan Channel)").pack(side="left")
-        r += 1
-        ttk.Label(f, text="Durasi").grid(row=r, column=0, sticky="w", **pad)
-        durf = ttk.Frame(f)
-        durf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
+            "(judul & video diacak tiap live).")).pack(side="left", anchor="n", padx=(16, 0))
+        ttk.Checkbutton(b, variable=self.v["daily"],
+                        text="Ikut Mode Acak Harian (Hari & Jam mulai diabaikan, waktu diacak otomatis)"
+                        ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        hint(b, 3, "Centang bila sesi ini dipakai Mode Acak Harian (diatur di Pengaturan Channel).", col=0, span=4)
+        self.summary = tk.Label(b, anchor="w", justify="left", wraplength=760, padx=12, pady=8, font=F(9),
+                                fg=P["warn"], bg=blend(P["bg"], P["warn"], 0.12))
+        self.summary.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+
+        def upd_summary(*_):
+            try:
+                if self.v["daily"].get():
+                    txt = ("\u2139  Mode Acak Harian aktif: hari & jam di atas diabaikan, waktu diacak otomatis. "
+                           "Event YouTube dibuat saat jam acak itu tiba.")
+                else:
+                    times, bad = parse_times(self.times_box.get("1.0", "end-1c"))
+                    days = [k for k, v in self.dayvars.items() if v.get()]
+                    if not days:
+                        txt = "\u2139  Belum ada hari dipilih - sesi tidak akan tayang."
+                    elif not times:
+                        txt = "\u2139  Isi minimal 1 jam mulai (format HH:MM)."
+                    else:
+                        dn = "setiap hari" if len(days) == 7 else ", ".join(_DAY_ID.get(x[:3], x[:3]) for x in days)
+                        txt = (f"\u2139  Tayang {dn} pukul {', '.join(times)}. Event YouTube baru dibuat saat jam itu "
+                               "tiba; sebelum itu belum ada event di channel.")
+                self.summary.config(text=txt)
+            except tk.TclError:
+                pass
+        for var in self.dayvars.values():
+            var.trace_add("write", upd_summary)
+        self.v["daily"].trace_add("write", upd_summary)
+        self.times_box.bind("<KeyRelease>", upd_summary, add="+")
+        upd_summary()
+
+        # ---------- 6. Durasi & Serentak
+        b = card("\u25d4", "Durasi & Live Serentak",
+                 "Berapa lama live berjalan dan berapa live yang dinyalakan bersamaan.", "#f472b6")
+        lab(b, 0, "Durasi", "minimum - maksimum")
+        durf = ttk.Frame(b)
+        durf.grid(row=0, column=1, columnspan=3, sticky="w", pady=5)
         ttk.Label(durf, text="Min").pack(side="left", padx=(0, 4))
         ttk.Spinbox(durf, from_=0, to=48, textvariable=self.v["hours"], width=4).pack(side="left")
         ttk.Label(durf, text="jam").pack(side="left", padx=(2, 6))
@@ -3385,35 +3493,27 @@ class SessionDialog(tk.Toplevel):
         ttk.Spinbox(durf, from_=0, to=59, textvariable=self.v["minutes_max"], width=4).pack(side="left")
         ttk.Label(durf, text="menit").pack(side="left", padx=(2, 16))
         ttk.Checkbutton(durf, text="Nonstop (stop manual)", variable=self.v["nonstop"]).pack(side="left")
-        r += 1
-        ttk.Label(f, foreground=MUTED, wraplength=560, justify="left",
-                  text="Tiap live dapat durasi acak antara Min dan Maks (contoh Min 10 menit, Maks 20 menit -> "
-                       "11, 15, 13 menit). Maks dikosongkan / 0 = durasi tetap sebesar Min."
-                  ).grid(row=r, column=1, columnspan=3, sticky="w", padx=6, pady=(0, 3))
-        r += 1
-        ttk.Label(f, text="End stream lebih awal").grid(row=r, column=0, sticky="w", **pad)
-        enf = ttk.Frame(f)
-        enf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
+        hint(b, 1, "Tiap live dapat durasi acak antara Min dan Maks (contoh Min 10 menit, Maks 20 menit -> 11, 15, "
+                   "13 menit). Maks dikosongkan / 0 = durasi tetap sebesar Min.")
+        lab(b, 2, "End stream lebih awal", "selesai acak lebih cepat")
+        enf = ttk.Frame(b)
+        enf.grid(row=2, column=1, columnspan=3, sticky="w", pady=5)
         ttk.Spinbox(enf, from_=0, to=600, textvariable=self.v["end_early"], width=4).pack(side="left")
-        ttk.Label(enf, text="menit").pack(side="left", padx=(2, 10))
-        ttk.Label(enf, foreground=MUTED, wraplength=420, justify="left",
-                  text="  Live diakhiri acak 0 s/d sekian menit LEBIH AWAL dari durasi. Contoh: durasi 1 jam & diisi 10 "
-                       "-> live berakhir di menit 50-60 (bisa 50, 53, 59). 0 = tepat sesuai durasi.").pack(side="left")
-        r += 1
-        ttk.Label(f, text="Privasi").grid(row=r, column=0, sticky="w", **pad)
-        ttk.Combobox(f, textvariable=self.v["privacy"], values=["public", "unlisted", "private"],
-                     state="readonly", width=12).grid(row=r, column=1, sticky="w", **pad)
-        r += 1
-        ttk.Checkbutton(
-            f, variable=self.v["daily"],
-            text="Ikut Mode Acak Harian (Hari & Jam mulai diabaikan, waktu diacak otomatis)"
-        ).grid(row=r, column=0, columnspan=4, sticky="w", **pad)
-        r += 1
+        ttk.Label(enf, text="menit").pack(side="left", padx=(4, 0))
+        hint(b, 3, "Live diakhiri acak 0 s/d sekian menit LEBIH AWAL dari durasi. Contoh: durasi 1 jam & diisi 10 -> "
+                   "berakhir di menit 50-60. 0 = tepat sesuai durasi.")
+        lab(b, 4, "Live serentak", "jumlah live bersamaan")
+        cf = ttk.Frame(b)
+        cf.grid(row=4, column=1, columnspan=3, sticky="w", pady=5)
+        ttk.Spinbox(cf, from_=1, to=50, textvariable=self.v["copies"], width=4).pack(side="left")
+        ttk.Label(cf, text="live").pack(side="left", padx=(4, 0))
+        hint(b, 5, "Dinyalakan bersamaan pada jam mulai, tiap live memakai 1 stream key berbeda "
+                   "(atur key di Pengaturan Channel).")
 
         ttk.Label(foot, style="FootMuted.TLabel", text="Esc = batal").pack(side="left")
         ttk.Button(foot, text="Simpan", style="Accent.TButton", command=self.ok).pack(side="right")
         ttk.Button(foot, text="Batal", command=self.destroy).pack(side="right", padx=(0, 8))
-        fit_dialog(self, min_w=980, scroll=sc, footer=foot)
+        fit_dialog(self, min_w=1020, scroll=sc, footer=foot)
         self.wait_window()
 
     def snapshot(self):
@@ -3974,32 +4074,56 @@ class ApiDialog(tk.Toplevel):
         super().__init__(app)
         self.app, self.chan = app, chan
         self.title(f"API YouTube - {chan_name(chan)}")
-        self.geometry("1010x440")
+        self.geometry("1100x620")
+        self.minsize(900, 480)
         self.transient(app)
         self.bind("<Escape>", lambda e: self.destroy())
-        self.info = ttk.Label(self, justify="left", wraplength=970)
-        self.info.pack(fill="x", padx=10, pady=(10, 2))
-        self.warn = ttk.Label(self, foreground=DANGER, justify="left", wraplength=970)
-        self.warn.pack(fill="x", padx=10)
+
+        # --- judul + tombol Tambah API (selalu terlihat di atas)
+        head = ttk.Frame(self, padding=(18, 16, 18, 6))
+        head.pack(fill="x")
+        tk.Label(head, text="\u2699", font=F(15, True), fg=P["info"], bg=blend(P["bg"], P["info"], 0.2),
+                 width=3, pady=4).pack(side="left", padx=(0, 12))
+        tb = ttk.Frame(head)
+        tb.pack(side="left")
+        ttk.Label(tb, text=f"API YouTube - {chan_name(chan)}", font=F(14, True)).pack(anchor="w")
+        ttk.Label(tb, style="Muted.TLabel",
+                  text="Client ID / Secret Google yang dipakai channel ini untuk membuat event live."
+                  ).pack(anchor="w")
+        ttk.Button(head, text="\uff0b  Tambah API", style="Accent.TButton",
+                   command=self.add_api).pack(side="right")
+
+        # --- tombol aksi di BAWAH: dipasang lebih dulu supaya tidak terpotong kalau jendela pendek
+        bar = ttk.Frame(self, padding=(14, 6, 14, 14))
+        bar.pack(side="bottom", fill="x")
+        for text, cmd, sty in [("Login / Tes", self.test_one, "TButton"), ("Tes Semua", self.test_all, "TButton"),
+                               ("\u25b2 Naik", lambda: self.move(-1), "TButton"),
+                               ("\u25bc Turun", lambda: self.move(1), "TButton"),
+                               ("Ubah Nama...", self.rename, "TButton"), ("Tandai Aktif", self.unmark, "TButton"),
+                               ("Hapus", self.delete_api, "Danger.TButton"),
+                               ("Hapus yang Rusak", self.delete_broken, "Danger.TButton")]:
+            ttk.Button(bar, text=text, command=cmd, style=sty).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="Tutup", command=self.destroy).pack(side="right")
+
+        self.info = ttk.Label(self, justify="left", wraplength=1040, font=F(10, True))
+        self.info.pack(fill="x", padx=18, pady=(6, 0))
+        self.note = ttk.Label(self, justify="left", wraplength=1040, style="Muted.TLabel")
+        self.note.pack(fill="x", padx=18, pady=(2, 0))
+        self.warn = ttk.Label(self, foreground=DANGER, justify="left", wraplength=1040)
+        self.warn.pack(fill="x", padx=18, pady=(4, 0))
+        self.bind("<Configure>", lambda e: [w.config(wraplength=max(300, self.winfo_width() - 50))
+                                            for w in (self.info, self.note, self.warn)] if e.widget is self else None)
         mid = ttk.Frame(self)
-        mid.pack(fill="both", expand=True, padx=8, pady=6)
+        mid.pack(fill="both", expand=True, padx=14, pady=8)
         self.tree = ttk.Treeview(mid, columns=[c[0] for c in self.COLS], show="headings", selectmode="browse")
         for cid, text, w in self.COLS:
             self.tree.heading(cid, text=text)
-            self.tree.column(cid, width=w, anchor="w")
+            self.tree.column(cid, width=w, anchor="w", stretch=(cid == "status"))
         sb = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="left", fill="y")
         self.tree.bind("<Delete>", lambda e: self.delete_api())
-        bar = ttk.Frame(self, padding=(8, 0, 8, 8))
-        bar.pack(fill="x")
-        for text, cmd in [("Tambah API...", self.add_api), ("Login / Tes", self.test_one),
-                          ("Tes Semua", self.test_all), ("Naik", lambda: self.move(-1)),
-                          ("Turun", lambda: self.move(1)), ("Ubah Nama...", self.rename),
-                          ("Tandai Aktif", self.unmark), ("Hapus", self.delete_api),
-                          ("Hapus yang Rusak", self.delete_broken), ("Tutup", self.destroy)]:
-            ttk.Button(bar, text=text, command=cmd).pack(side="left", padx=2)
         self.refresh()
         self.after(2000, self._tick)
         self.after(20, lambda: center_window(self))
@@ -4051,14 +4175,20 @@ class ApiDialog(tk.Toplevel):
         nk = len(parse_keys(get_chan(self.chan)["keys"]))
         self.info.config(text=(
             f"Channel: {chan_name(self.chan)}   |   Stream key tersimpan: {nk}   |   "
-            f"API dipakai sekarang: {api_label(active, self.chan) if active else '-'}\n"
+            f"API dipakai sekarang: {api_label(active, self.chan) if active else '-'}"))
+        self.note.config(text=(
             "Urutan = prioritas: API paling atas dipakai dulu. Kalau kuotanya habis, otomatis pindah ke API "
             f"berikutnya di channel ini, dan kembali ke atas setelah kuota reset (sekitar jam {reset_text()}). "
             "Semua API di sini harus login dengan akun Google pemilik channel ini. "
             "Angka kuota hanya perkiraan dari aplikasi (Google tidak menyediakan angka sisa kuota)."))
-        self.warn.config(text=("PERINGATAN: API di daftar ini login ke channel YANG BERBEDA. "
-                               "Hapus yang salah lalu login ulang dengan akun pemilik channel."
-                               if len(chans) > 1 else ""))
+        if not lst:
+            self.warn.config(foreground=WARN, text="Channel ini belum punya API. Klik \u201c\uff0b Tambah API\u201d di "
+                             "kanan atas, pilih file client secret (JSON) dari Google Cloud, lalu login.")
+        elif len(chans) > 1:
+            self.warn.config(foreground=DANGER, text="PERINGATAN: API di daftar ini login ke channel YANG BERBEDA. "
+                             "Hapus yang salah lalu login ulang dengan akun pemilik channel.")
+        else:
+            self.warn.config(text="")
 
     def add_api(self):
         dlg = AccountDialog(self, title="Tambah API YouTube", name_label="Nama API",
@@ -5440,11 +5570,32 @@ class App(tk.Tk):
             self.save_conf()
         self.refresh()
 
+    def future_slot_extra(self, t):
+        """Slot jam t (HH:MM) belum tiba -> tanya: tunggu jadwal ({'_sched_at'}), mulai sekarang ({}), batal (None)."""
+        try:
+            at = dt.datetime.now().replace(hour=int(t[:2]), minute=int(t[3:5]), second=0, microsecond=0)
+        except Exception:
+            return {}
+        if at <= dt.datetime.now() + dt.timedelta(seconds=30):
+            return {}
+        ans = messagebox.askyesnocancel(
+            "Belum waktunya live",
+            f"Jadwal slot ini baru tiba pukul {t}.\n\n"
+            f"Ya   = siapkan sekarang, event YouTube baru dibuat pukul {t}\n"
+            "Tidak = mulai live SEKARANG (event dibuat sekarang)\n"
+            "Batal = jangan lakukan apa-apa")
+        if ans is None:
+            return None
+        return {"_sched_at": at.timestamp()} if ans else {}
+
     def start_now(self):
         dm = self.sel_daily()
         if dm:
+            ex = self.future_slot_extra(dm[1]) if dm[1] else {}
+            if ex is None:
+                return
             s = self.daily_session(dm[0], self.daily_base(dm[0]))
-            return launch_many(s, tag=(slot_tag(dm[1]) if dm[1] else "now") + "m" + uuid.uuid4().hex[:2])
+            return launch_many(s, tag=(slot_tag(dm[1]) if dm[1] else "now") + "m" + uuid.uuid4().hex[:2], extra=ex or None)
         et = self.sel_eternal()
         if et and not get_chan(et[1])["eternal"]["on"]:
             return messagebox.showinfo("Info", "Live Abadi belum diaktifkan. Klik Edit / klik 2x baris ini, lalu centang 'Live abadi'.")
@@ -5458,7 +5609,10 @@ class App(tk.Tk):
         if s:
             t = self.sel_slot()
             if t:
-                return launch_many(s, tag=slot_tag(t) + "m" + uuid.uuid4().hex[:2])
+                ex = self.future_slot_extra(t)
+                if ex is None:
+                    return
+                return launch_many(s, tag=slot_tag(t) + "m" + uuid.uuid4().hex[:2], extra=ex or None)
             if children(s["id"]):
                 return log("Sesi masih berjalan", s["id"])
             launch_many(s)
@@ -5578,7 +5732,8 @@ class App(tk.Tk):
             self.save_data()
             log(f"Jadwal {hhmm} tiba, memulai sesi", s["id"])
             copies = max(1, to_int(s.get("copies"), 1))
-            extra = {"_title": self.slot_title(s, hhmm, today)} if copies == 1 else None
+            extra = {"_title": self.slot_title(s, hhmm, today)} if copies == 1 else {}
+            extra["_sched_at"] = now.replace(second=0, microsecond=0).timestamp()
             if copies == 1:
                 try:
                     self.build_slot_plan()
@@ -5628,7 +5783,8 @@ class App(tk.Tk):
             return log(f"Acak harian {t} [{chan_name(acc)}]: belum ada Video. Isi di tab 'Konten Live' "
                        "(Pengaturan Channel > Mode Acak Harian) atau centang 'Ikut Mode Acak Harian' di sebuah sesi")
         log(f"Acak harian {t}: memulai live", s["id"])
-        launch_many(s, tag=t.replace(":", "") + uuid.uuid4().hex[:3])
+        at = dt.datetime.now().replace(hour=int(t[:2]), minute=int(t[3:5]), second=0, microsecond=0).timestamp()
+        launch_many(s, tag=t.replace(":", "") + uuid.uuid4().hex[:3], extra={"_sched_at": at})
 
     def eternal_session(self, acc):
         """Susun sesi live abadi; field yang kosong mengikuti sesi pertama channel (akun) ini."""
