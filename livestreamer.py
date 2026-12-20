@@ -1087,7 +1087,7 @@ def new_session():
         "days": list(DAYS), "start": "12:00", "hours": 1, "minutes": 0,
         "nonstop": False, "privacy": "public", "last_run": "", "daily": False,
         "copies": 1, "tr_on": False, "tr_src": "id", "tr_langs": [], "tr_title": "", "tr_desc": "",
-        "hours_max": 0, "minutes_max": 0, "end_early": 0,
+        "hours_max": 0, "minutes_max": 0, "end_early": 0, "end_early_min": 0,
     }
 
 
@@ -1103,6 +1103,7 @@ def default_chan():
     return {
         "keys": "", "keys_auto": False, "keys_count": 5,
         "auto_on": bool(CONF.get("auto_on", True)),   # Auto Live per channel
+        "rounds": {"on": False, "min": 8, "max": 12},  # putaran live per hari (jadwal mingguan)
         "daily": {"on": False, "hours": "", "min_ev": 8, "max_ev": 10,
                   "shift": 5, "per_hour": 1, "jitter": 15,
                   # tab 'Konten Live' (kosong / "(ikut sesi)" = ikut sesi yang dicentang Ikut Mode Acak Harian)
@@ -2618,9 +2619,10 @@ def calc_duration(s, sid=None):
     if hi > lo:
         mins = random.randint(lo, hi)
     secs = mins * 60
-    early = max(0, to_int(s.get("end_early"), 0))
+    early = max(0, to_int(s.get("end_early"), 0))                 # maksimal dipotong (menit)
+    early_lo = min(early, max(0, to_int(s.get("end_early_min"), 0)))  # minimal dipotong (menit)
     if early and secs > 0:
-        cut = random.randint(0, early * 60)
+        cut = random.randint(early_lo * 60, early * 60)
         secs = max(60, secs - cut) if secs > 60 else secs
     if sid and (hi > lo or early):
         log(f"Durasi acak: {secs // 3600}j {secs % 3600 // 60}m {secs % 60}d", sid)
@@ -2635,7 +2637,8 @@ def dur_label(v):
             to_int(v.get("hours"), 0) * 60 + to_int(v.get("minutes"), 0):
         t += f"-{v.get('hours_max', 0)}j {v.get('minutes_max', 0)}m"
     if to_int(v.get("end_early"), 0):
-        t += f" -{v['end_early']}m"
+        e_lo = min(to_int(v.get("end_early_min"), 0), to_int(v["end_early"], 0))
+        t += f" -{e_lo}-{v['end_early']}m" if e_lo else f" -{v['end_early']}m"
     return t
 
 
@@ -3624,6 +3627,7 @@ class SessionDialog(tk.Toplevel):
         self.v["hours_max"] = tk.IntVar(value=max(0, to_int(d.get("hours_max"), 0)))
         self.v["minutes_max"] = tk.IntVar(value=max(0, to_int(d.get("minutes_max"), 0)))
         self.v["end_early"] = tk.IntVar(value=max(0, to_int(d.get("end_early"), 0)))
+        self.v["end_early_min"] = tk.IntVar(value=max(0, to_int(d.get("end_early_min"), 0)))
 
         # ---------- komponen tampilan: kartu bagian + label + petunjuk
         row = [0]
@@ -3860,10 +3864,15 @@ class SessionDialog(tk.Toplevel):
         lab(b, 2, "End stream lebih awal", "selesai acak lebih cepat")
         enf = ttk.Frame(b)
         enf.grid(row=2, column=1, columnspan=3, sticky="w", pady=5)
+        ttk.Label(enf, text="Min").pack(side="left", padx=(0, 4))
+        ttk.Spinbox(enf, from_=0, to=600, textvariable=self.v["end_early_min"], width=4).pack(side="left")
+        ttk.Label(enf, text="menit").pack(side="left", padx=(2, 16))
+        ttk.Label(enf, text="Maks").pack(side="left", padx=(0, 4))
         ttk.Spinbox(enf, from_=0, to=600, textvariable=self.v["end_early"], width=4).pack(side="left")
-        ttk.Label(enf, text="menit").pack(side="left", padx=(4, 0))
-        hint(b, 3, "Live diakhiri acak 0 s/d sekian menit LEBIH AWAL dari durasi. Contoh: durasi 1 jam & diisi 10 -> "
-                   "berakhir di menit 50-60. 0 = tepat sesuai durasi.")
+        ttk.Label(enf, text="menit").pack(side="left", padx=(2, 0))
+        hint(b, 3, "Live diakhiri acak antara Min s/d Maks menit LEBIH AWAL dari durasi. Contoh: durasi 1 jam, "
+                   "Min 5 & Maks 10 -> berakhir di menit 50-55. Min 0 & Maks 10 -> menit 50-60. "
+                   "Maks 0 = tepat sesuai durasi.")
         lab(b, 4, "Live serentak", "jumlah live bersamaan")
         cf = ttk.Frame(b)
         cf.grid(row=4, column=1, columnspan=3, sticky="w", pady=5)
@@ -3920,8 +3929,9 @@ class SessionDialog(tk.Toplevel):
             except Exception:
                 d[k] = 0
         d["nonstop"] = bool(self.v["nonstop"].get())
-        for k in ("hours_max", "minutes_max", "end_early"):
+        for k in ("hours_max", "minutes_max", "end_early", "end_early_min"):
             d[k] = max(0, to_int(self.v[k].get(), 0))
+        d["end_early_min"] = min(d["end_early_min"], d["end_early"])   # Min tidak boleh > Maks
         d["daily"] = bool(self.v["daily"].get())
         d["copies"] = max(1, min(50, to_int(self.v["copies"].get(), 1)))
         times, bad = parse_times(self.times_box.get("1.0", "end-1c"))
@@ -4239,6 +4249,28 @@ class ChannelDialog(tk.Toplevel):
         self.e_tr = TranslateRow(t3, ee.get("tr_on"), ee.get("tr_src", "id"), ee.get("tr_langs"), ee.get("tr_title", ""), ee.get("tr_desc", ""))
         self.e_tr.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
 
+        # ---- tab 4: putaran live per hari
+        t4 = ttk.Frame(nb, padding=8)
+        nb.add(t4, text="Putaran Live")
+        rd = ch["rounds"]
+        self.r_on = tk.BooleanVar(value=bool(rd.get("on")))
+        self.r_min = tk.StringVar(value=str(rd.get("min", 8)))
+        self.r_max = tk.StringVar(value=str(rd.get("max", 12)))
+        ttk.Checkbutton(t4, text="Acak jumlah putaran live per hari untuk channel ini", variable=self.r_on
+                        ).grid(row=0, column=0, columnspan=3, sticky="w", **pad)
+        ttk.Label(t4, foreground=gray, wraplength=700, justify="left", text=(
+            "Berlaku untuk sesi dengan jadwal jam mulai (bukan Mode Acak Harian). Contoh: di channel ini ada 12 jadwal, "
+            "Min 8 dan Maks 12 -> tiap hari aplikasi mengacak jumlah putaran 8-12 (misal hari ini 9, besok 11), lalu "
+            "memilih jadwal mana saja yang tayang; sisanya dilewati hari itu. Jadwal lebih sedikit dari Min -> semua "
+            "tayang. Live serentak (copies) dihitung 1 putaran.")
+        ).grid(row=1, column=0, columnspan=3, sticky="w", **pad)
+        for i, (lbl, var) in enumerate((("Min putaran per hari", self.r_min), ("Maks putaran per hari", self.r_max))):
+            ttk.Label(t4, text=lbl).grid(row=2 + i, column=0, sticky="w", **pad)
+            rf = ttk.Frame(t4)
+            rf.grid(row=2 + i, column=1, sticky="w", **pad)
+            ttk.Spinbox(rf, from_=0, to=200, textvariable=var, width=5).pack(side="left")
+            ttk.Label(rf, text="putaran", foreground=gray).pack(side="left", padx=8)
+
         nb.select(tab)
         ttk.Button(bar, text="Simpan", style="Accent.TButton", command=self.save).pack(side="right")
         ttk.Button(bar, text="Batal", command=self.destroy).pack(side="right", padx=(0, 8))
@@ -4384,6 +4416,8 @@ class ChannelDialog(tk.Toplevel):
             "keys": self.keys_box.get("1.0", "end-1c").strip(),
             "keys_auto": bool(self.k_auto.get()), "keys_count": max(1, to_int(self.k_count.get(), 5)),
             "daily": self.daily_values(),
+            "rounds": {"on": bool(self.r_on.get()), "min": max(0, to_int(self.r_min.get(), 0)),
+                       "max": max(to_int(self.r_min.get(), 0), to_int(self.r_max.get(), 0))},
             "eternal": {
                 "on": bool(self.e_on.get()),
                 "title": self.e_title.get("1.0", "end-1c").strip(),
@@ -5485,9 +5519,12 @@ class App(tk.Tk):
         dlg = ChannelDialog(self, api, tab)
         if dlg.result:
             old = get_chan(api)["daily"]
+            old_rounds = get_chan(api)["rounds"]
             dlg.result["auto_on"] = get_chan(api)["auto_on"]     # saklar Auto Live channel dipertahankan
             self.conf.setdefault("chan", {})[api] = dlg.result
             sched = ("on", "hours", "min_ev", "max_ev", "shift", "per_hour", "jitter")
+            if dlg.result.get("rounds") != old_rounds:
+                self.conf.setdefault("round_plan", {}).pop(api, None)   # acak ulang putaran hari ini
             if any(dlg.result["daily"].get(k) != old.get(k) for k in sched):
                 self.conf.setdefault("plans", {}).pop(api, None)  # susun ulang jadwal acak hari ini
             self.save_conf()
@@ -5627,6 +5664,9 @@ class App(tk.Tk):
                     changed = True
                 keys = parse_keys(get_chan(s["api"])["keys"])
                 for t in times:
+                    if self.round_skipped(s, t):
+                        slots.pop(t, None)
+                        continue
                     e = slots.setdefault(t, {})
                     fired = f"{today} {t}" in s.get("fired", [])
                     if fired:
@@ -5786,6 +5826,8 @@ class App(tk.Tk):
                     key = (ks[0] + (f" +{len(ks) - 1}" if len(ks) > 1 else "")) if ks else self.planned_key(s)
                 elif f"{today} {t}" in s.get("fired", []):
                     st, key = "Sudah jalan hari ini", self.planned_key(s)
+                elif DAYS[dt.datetime.now().weekday()] in s["days"] and self.round_skipped(s, t):
+                    st, key = "Dilewati (putaran)", self.planned_key(s)
                 else:
                     st, key = f"Menunggu {t}", self.planned_key(s)
                 title = self.slot_title(s, t, today)
@@ -6186,6 +6228,8 @@ class App(tk.Tk):
                 if DAYS[day.weekday()] not in s["days"]:
                     continue
                 for tt in times:
+                    if d == 0 and self.round_skipped(s, tt):
+                        continue
                     at = day.replace(hour=int(tt[:2]), minute=int(tt[3:]), second=0, microsecond=0)
                     if at > now:
                         out.add(at)
@@ -6374,9 +6418,53 @@ class App(tk.Tk):
                 log(f"Scheduler error: {e}")
             time.sleep(5)
 
+    def ensure_round_plan(self, acc, now):
+        """Putaran live per hari: dari semua jadwal channel hari ini, pilih acak N (Min..Maks) yang tayang.
+        Hasil disimpan di conf['round_plan'][acc] = {date, n, total, skip: ['sid@HH:MM', ...]}."""
+        rd = get_chan(acc)["rounds"]
+        if not rd.get("on"):
+            return None
+        today = now.strftime("%Y-%m-%d")
+        plans = self.conf.setdefault("round_plan", {})
+        p = plans.get(acc)
+        if p and p.get("date") == today:
+            return p
+        slots, forced = [], []
+        for s in self.sessions:
+            if s.get("api") != acc or s.get("daily") or DAYS[now.weekday()] not in s["days"]:
+                continue
+            for t in parse_times(s["start"])[0]:
+                slots.append(f"{s['id']}@{t}")
+                if f"{today} {t}" in s.get("fired", []):
+                    forced.append(f"{s['id']}@{t}")      # sudah jalan -> terhitung 1 putaran
+        lo = max(0, to_int(rd.get("min"), 0))
+        hi = max(lo, to_int(rd.get("max"), lo))
+        n = min(len(slots), random.randint(lo, hi))
+        n = max(n, len(forced))
+        rest = [x for x in slots if x not in forced]
+        chosen = set(forced) | set(random.sample(rest, max(0, n - len(forced))))
+        p = plans[acc] = {"date": today, "n": n, "total": len(slots),
+                          "skip": [x for x in slots if x not in chosen]}
+        self.save_conf()
+        log(f"Putaran live [{chan_name(acc)}]: hari ini {n} dari {len(slots)} jadwal"
+            + (f" (dilewati: {', '.join(x.split('@')[1] for x in p['skip'])})" if p["skip"] else ""))
+        return p
+
+    def round_skipped(self, s, t):
+        """True bila slot jam t milik sesi s dilewati oleh rencana putaran hari ini."""
+        p = (self.conf.get("round_plan") or {}).get(s.get("api"))
+        today = dt.datetime.now().strftime("%Y-%m-%d")
+        return bool(p and p.get("date") == today and f"{s['id']}@{t}" in p.get("skip", [])
+                    and get_chan(s["api"])["rounds"].get("on"))
+
     def tick_weekly(self, now):
         today = now.strftime("%Y-%m-%d")
         hhmm = now.strftime("%H:%M")
+        for acc in {s.get("api") for s in self.sessions}:
+            try:
+                self.ensure_round_plan(acc, now)
+            except Exception as ex:
+                log(f"Rencana putaran gagal: {ex}")
         for s in list(self.sessions):
             if s.get("daily"):
                 continue  # waktunya diatur Mode Acak Harian
@@ -6388,6 +6476,8 @@ class App(tk.Tk):
             fired = [k for k in s.get("fired", []) if k.startswith(today)]
             if key in fired:
                 continue
+            if self.round_skipped(s, hhmm):
+                continue      # jadwal ini tidak terpilih di putaran hari ini
             try:
                 self.build_slot_plan()
             except Exception:
