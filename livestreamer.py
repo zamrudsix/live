@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """
-LiveStreamer 1.0.9 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.10 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 1.0.10:
+- Auto Live PER CHANNEL di sidebar: satu centang untuk tiap channel (5 channel = 5 pengaturan sendiri-sendiri),
+  tiap perubahan minta konfirmasi manual dengan ringkasan isinya (jadwal / acak harian / live abadi).
+  Channel yang baru ditambahkan mulai dari OFF sampai dicentang.
+- Tombol 'Start Sekarang' diganti 'Aktifkan Jadwal': memastikan jadwal channel berjalan di jam yang diatur
+  (menyalakan Auto Live channel itu bila OFF) dan menampilkan jam live berikutnya - TIDAK langsung live.
+  Live langsung tetap ada di klik kanan > 'Live Sekarang', dengan konfirmasi.
 
 Baru di 0.6.0 (tampilan):
 - Rombak total UI: tema gelap, sidebar (akun, channel, backup, Auto Live, CPU/RAM), kartu ringkasan
@@ -16,7 +24,7 @@ Baru di 0.5.16:
 - Pengaturan Sesi Stream (judul, video, thumbnail, deskripsi, dst) diingat per channel: "Tambah" selalu
   terisi pengaturan terakhir, meski semua jadwal sudah dihapus.
 - Bar bawah menampilkan CPU / RAM sistem dan jam; kolom "Aksi" (tombol \u25b8) di tiap baris membuka menu
-  Edit / Duplikasi / Hapus / Start Sekarang / Stop.
+  Edit / Duplikasi / Hapus / Aktifkan Jadwal / Live Sekarang / Stop Live.
 - Durasi acak: isi Durasi (minimal) + Durasi maksimal -> tiap live memilih durasi acak di antara keduanya.
 - End stream acak: live berakhir 0 s/d N menit LEBIH AWAL dari durasinya (N diatur di Sesi Stream).
 - Video & thumbnail dari folder (lokal / Google Drive) dibagi acak tanpa pengulangan (shuffle-bag):
@@ -266,8 +274,8 @@ def apply_theme(root):
     btn("Danger.TButton", s2, "#3a2229", "#4a2a33", P["danger"], border=bd)
     btn("Tool.TButton", bg, s2, rs, tx, padding=(11, 6))
     btn("ToolDanger.TButton", bg, "#3a2229", "#4a2a33", P["danger"], padding=(11, 6))
-    btn("Nav.TButton", P["side"], s2, rs, "#c5cfdd", anchor="w", padding=(12, 5))
-    btn("NavDanger.TButton", P["side"], "#3a2229", "#4a2a33", P["danger"], anchor="w", padding=(12, 5))
+    btn("Nav.TButton", P["side"], s2, rs, "#c5cfdd", anchor="w", padding=(12, 3))
+    btn("NavDanger.TButton", P["side"], "#3a2229", "#4a2a33", P["danger"], anchor="w", padding=(12, 3))
     btn("Mini.TButton", s2, rs, P["border"], mu, padding=(10, 3), font=F(9))
 
     # --- input
@@ -297,6 +305,13 @@ def apply_theme(root):
         s.map(w, background=[("active", bg)], indicatorbackground=[("selected", ac), ("pressed", rs)],
               upperbordercolor=[("selected", ac)], lowerbordercolor=[("selected", ac)],
               foreground=[("disabled", P["faint"])])
+
+    s.configure("Side.TCheckbutton", background=P["side"], foreground="#c5cfdd", indicatorbackground=s2,
+                indicatorforeground="#ffffff", upperbordercolor=P["faint"], lowerbordercolor=P["faint"],
+                indicatormargin=(0, 0, 6, 0), padding=(2, 4))
+    s.map("Side.TCheckbutton", background=[("active", P["side"])], foreground=[("selected", tx), ("active", tx)],
+          indicatorbackground=[("selected", P["ok"]), ("pressed", rs)],
+          upperbordercolor=[("selected", P["ok"])], lowerbordercolor=[("selected", P["ok"])])
 
     # --- notebook
     s.configure("TNotebook", background=bg, borderwidth=0, tabmargins=(0, 0, 0, 0))
@@ -432,14 +447,14 @@ def _wheel(e):
 class ScrollFrame(ttk.Frame):
     """Area gulir vertikal: letakkan isi di .body. Dipakai agar dialog panjang tidak melebihi layar."""
 
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=P["bg"])
+    def __init__(self, parent, bg=None, pad=(20, 16), body_style="TFrame"):
+        super().__init__(parent, style=body_style)
+        self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=bg or P["bg"])
         self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.vbar.set)
         self.vbar.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
-        self.body = ttk.Frame(self.canvas, padding=(20, 16))
+        self.body = ttk.Frame(self.canvas, padding=pad, style=body_style)
         self._win = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
         self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
@@ -510,7 +525,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.9"
+APP_NAME = "LiveStreamer 1.0.10"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -4592,7 +4607,7 @@ class App(tk.Tk):
         apply_theme(self)
         self.title(APP_NAME)
         self.geometry("1360x800")
-        self.minsize(1120, 740)
+        self.minsize(1120, 780)
         try:
             self.iconbitmap(default=ICON_FILE)
         except Exception:
@@ -4630,7 +4645,7 @@ class App(tk.Tk):
         self.auto_backup()
         for a in self.conf["accounts"]:
             log(f"Auto Live [{chan_name(a)}]: " + ("ON (jadwal, acak harian, live abadi berjalan)" if self.auto_on(a)
-                                                   else "OFF - pilih channel lalu tekan Mulai Auto Live"))
+                                                   else "OFF - centang di sidebar (AUTO LIVE PER CHANNEL) bila sudah siap"))
 
     # ---- persistence
     def load_conf(self):
@@ -4752,15 +4767,16 @@ class App(tk.Tk):
         self._nav(side, "\u2193", "Import Backup", self.import_backup_ui)
         self._nav(side, "\u2191", "Export Backup", self.export_backup_ui)
 
-        # bawah: Auto Live + meter
-        bottom = ttk.Frame(side, style="Side.TFrame", padding=(18, 0, 18, 18))
+        # bawah: Auto Live PER CHANNEL (tiap channel punya centang sendiri)
+        bottom = ttk.Frame(side, style="Side.TFrame", padding=(18, 0, 18, 14))
         bottom.pack(side="bottom", fill="x")
-        ttk.Separator(bottom).pack(fill="x", pady=(0, 12))
-        ttk.Label(bottom, text="AUTO LIVE", style="Cap.TLabel").pack(anchor="w")
-        self.auto_state = ttk.Label(bottom, text="", style="SideMuted.TLabel", wraplength=196, justify="left")
-        self.auto_state.pack(anchor="w", pady=(2, 6))
-        self.auto_btn = ttk.Button(bottom, command=self.toggle_auto)
-        self.auto_btn.pack(fill="x")
+        ttk.Separator(bottom).pack(fill="x", pady=(0, 10))
+        ttk.Label(bottom, text="AUTO LIVE PER CHANNEL", style="Cap.TLabel").pack(anchor="w")
+        ttk.Label(bottom, text="Centang manual tiap channel.", style="SideMuted.TLabel").pack(anchor="w", pady=(2, 4))
+        self.auto_box = ttk.Frame(bottom, style="Side.TFrame")
+        self.auto_box.pack(fill="x")
+        self.auto_vars = {}
+        self._auto_sig = None
         self.update_auto_btn()
         self.update_acc_info()
 
@@ -4800,8 +4816,8 @@ class App(tk.Tk):
                                ("Hapus", self.delete, "ToolDanger")]:
             ttk.Button(tb, text=text, command=cmd, style=f"{sty}.TButton").pack(side="left", padx=1)
         ttk.Separator(tb, orient="vertical").pack(side="left", fill="y", padx=10, pady=4)
-        ttk.Button(tb, text="\u25b6  Start Sekarang", command=self.start_now, style="Tool.TButton").pack(side="left", padx=1)
-        ttk.Button(tb, text="\u25a0  Stop", command=self.stop, style="Tool.TButton").pack(side="left", padx=1)
+        ttk.Button(tb, text="\u25b6  Aktifkan Jadwal", command=self.start_now, style="Tool.TButton").pack(side="left", padx=1)
+        ttk.Button(tb, text="\u25a0  Stop Live", command=self.stop, style="Tool.TButton").pack(side="left", padx=1)
         # filter channel: pilih 1 channel supaya tabel hanya menampilkan jadwal channel itu
         self.chan_filter = tk.StringVar(value=ALL_CH)
         self._seen = set()
@@ -4984,28 +5000,72 @@ class App(tk.Tk):
         return res["v"]
 
     def update_auto_btn(self):
-        if not hasattr(self, "auto_btn"):
+        """Gambar ulang daftar centang Auto Live (satu baris per channel). Hanya jika ada yang berubah."""
+        if not hasattr(self, "auto_box"):
             return
-        acc = self.acc_var.get()
-        if not acc:
-            self.auto_btn.config(text="\u25b6   Mulai Auto Live", style="Go.TButton", state="disabled")
-            self.auto_state.config(text="\u25cf  Pilih channel dulu", foreground=P["faint"])
+        accs = list(self.conf["accounts"])
+        sig = tuple((a, chan_name(a), self.auto_on(a), bool(get_chan(a)["eternal"]["on"])) for a in accs)
+        if sig == self._auto_sig:
             return
-        on = self.auto_on(acc)
-        self.auto_btn.config(text="\u25a0   Hentikan Auto Live" if on else "\u25b6   Mulai Auto Live",
-                             style="Stop.TButton" if on else "Go.TButton", state="normal")
-        nm = chan_name(acc)
-        self.auto_state.config(text=(f"\u25cf  [{nm}] Aktif - jadwal berjalan otomatis" if on
-                                     else f"\u25cf  [{nm}] Nonaktif - jadwal tidak berjalan"),
-                               foreground=P["ok"] if on else P["faint"])
+        self._auto_sig = sig
+        for w in self.auto_box.winfo_children():
+            w.destroy()
+        self.auto_vars = {}
+        if not accs:
+            ttk.Label(self.auto_box, text="Belum ada channel", style="SideMuted.TLabel").pack(anchor="w")
+            return
+        host = self.auto_box
+        if len(accs) > 4:     # banyak channel: daftar bisa digulir
+            sc = ScrollFrame(self.auto_box, bg=P["side"], pad=(0, 0), body_style="Side.TFrame")
+            sc.canvas.configure(height=4 * 29)
+            sc.pack(fill="x")
+            host = sc.body
+        for a in accs:
+            on = self.auto_on(a)
+            v = tk.BooleanVar(value=on)
+            self.auto_vars[a] = v
+            row = ttk.Frame(host, style="Side.TFrame")
+            row.pack(fill="x")
+            nm = chan_name(a)
+            ttk.Checkbutton(row, text=(nm if len(nm) <= 17 else nm[:16] + "\u2026"), variable=v,
+                            style="Side.TCheckbutton", command=lambda a=a: self.confirm_auto(a)
+                            ).pack(side="left", fill="x", expand=True)
+            tag = ("\u221e " if get_chan(a)["eternal"]["on"] else "") + ("ON" if on else "OFF")
+            ttk.Label(row, text=tag, style="SideMuted.TLabel",
+                      foreground=P["ok"] if on else P["faint"]).pack(side="right", padx=(4, 0))
 
-    def toggle_auto(self, acc=None):
-        """START/STOP Auto Live hanya untuk SATU channel (default: channel yang dipilih)."""
-        acc = acc or self.acc_var.get()
-        if not acc:
-            return messagebox.showinfo("Info", "Pilih/tambah channel dulu")
-        on = not self.auto_on(acc)
-        self.conf.setdefault("chan", {}).setdefault(acc, {})["auto_on"] = on
+    def auto_summary(self, acc):
+        c = get_chan(acc)
+        n_w = sum(1 for s in self.sessions if s.get("api") == acc and not s.get("daily"))
+        n_d = sum(1 for s in self.sessions if s.get("api") == acc and s.get("daily"))
+        return (f"\u2022 Jadwal mingguan: {n_w} sesi\n"
+                f"\u2022 Mode Acak Harian: {'ON' if c['daily']['on'] else 'OFF'}"
+                + (f" ({n_d} sesi ikut)" if n_d else "") + "\n"
+                f"\u2022 Live Abadi: {'ON (tayang terus 24 jam)' if c['eternal']['on'] else 'OFF'}")
+
+    def confirm_auto(self, acc):
+        """Centang/lepas Auto Live satu channel -> selalu minta konfirmasi manual dengan ringkasan isinya."""
+        want = self.auto_vars[acc].get()
+        nm = chan_name(acc)
+        if want:
+            ok = messagebox.askyesno(
+                f"Aktifkan Auto Live - {nm}",
+                f"Aktifkan Auto Live untuk channel [{nm}]?\n\nYang akan berjalan otomatis:\n{self.auto_summary(acc)}\n\n"
+                "Channel lain tidak terpengaruh.", parent=self)
+        else:
+            ok = messagebox.askyesno(
+                f"Matikan Auto Live - {nm}",
+                f"Matikan Auto Live untuk channel [{nm}]?\n\nJadwal otomatis dan Live Abadi channel ini berhenti "
+                "(live biasa yang sedang tayang dibiarkan sampai habis).\n\nChannel lain tidak terpengaruh.",
+                parent=self)
+        if not ok:
+            self.auto_vars[acc].set(not want)
+            return
+        self.set_auto(acc, want)
+
+    def set_auto(self, acc, on):
+        """Nyalakan/matikan Auto Live untuk SATU channel."""
+        self.conf.setdefault("chan", {}).setdefault(acc, {})["auto_on"] = bool(on)
         self.save_conf()
         self.update_auto_btn()
         aid = chan_aid(acc)
@@ -5020,6 +5080,12 @@ class App(tk.Tk):
             log(f"STOP Auto Live [{chan_name(acc)}]: jadwal otomatis & live abadi channel ini dihentikan "
                 "(live biasa yang sedang jalan dibiarkan sampai habis; tekan Stop untuk menghentikannya)")
         self.refresh()
+
+    def toggle_auto(self, acc=None):
+        acc = acc or self.acc_var.get()
+        if not acc:
+            return messagebox.showinfo("Info", "Pilih/tambah channel dulu")
+        self.set_auto(acc, not self.auto_on(acc))
 
     def refresh_accounts(self):
         self.acc_map = {}
@@ -5157,7 +5223,9 @@ class App(tk.Tk):
             log(f"Akun {chan_name(p)} sudah ada - tidak ditambahkan dobel")
         else:
             self.conf["accounts"].append(p)
+            self.conf.setdefault("chan", {}).setdefault(p, {})["auto_on"] = False   # aktifkan manual di sidebar
             self.save_conf()
+            log(f"Auto Live [{chan_name(p)}] masih OFF - centang di sidebar (AUTO LIVE PER CHANNEL) bila sudah siap")
         if name:
             self.conf.setdefault("names", {})[p] = name
             self.save_conf()
@@ -5370,7 +5438,7 @@ class App(tk.Tk):
         if not self.auto_on(api):
             return "Auto OFF"
         if rid in PAUSED:
-            return "Dihentikan (Start Sekarang)"
+            return "Dihentikan (Stop manual)"
         if not self.eternal_gate(get_chan(api)["eternal"]):
             return "Menunggu jam mulai"
         if rid in ETERNAL_NEXT and time.time() < ETERNAL_NEXT[rid]:
@@ -5543,6 +5611,7 @@ class App(tk.Tk):
             return self.refresh()
         self.filter_cb.config(values=[ALL_CH] + sorted(self._seen, key=str.lower))
         self.finish_groups()
+        self.update_auto_btn()
         keep = [i for i in sel if self.tree.exists(i) and not i.startswith("grp:")]
         if keep:
             self.tree.selection_set(keep)
@@ -5749,8 +5818,9 @@ class App(tk.Tk):
         m.add_command(label="Duplikasi" + (f" ({n} baris)" if n > 1 else ""), state=st, command=self.dup)
         m.add_command(label="Hapus" + (f" ({n} baris)" if n > 1 else ""), state=st, command=self.delete)
         m.add_separator()
-        m.add_command(label="Start Sekarang", state=st, command=self.start_now)
-        m.add_command(label="Stop", state=st, command=self.stop)
+        m.add_command(label="Aktifkan Jadwal (live sesuai jam)", state=st, command=self.start_now)
+        m.add_command(label="Live Sekarang (langsung tayang)...", state=st, command=self.live_now)
+        m.add_command(label="Stop Live", state=st, command=self.stop)
         m.add_separator()
         m.add_command(label="Pilih Semua (Ctrl+A)", command=self.select_all)
         try:
@@ -5831,7 +5901,113 @@ class App(tk.Tk):
             return None
         return {"_sched_at": at.timestamp()} if ans else {}
 
+    def row_account(self, iid):
+        """Akun (channel) milik baris tabel `iid`, atau None."""
+        if iid in self.daily_map:
+            return self.daily_map[iid][0]
+        if iid in self.aid_map:
+            return self.aid_map[iid]
+        s = next((x for x in self.sessions if x["id"] == iid.split("@")[0]), None)
+        return s.get("api") if s else None
+
+    def arm_targets(self):
+        """Channel yang dituju tombol Aktifkan Jadwal: channel baris terpilih; kalau tak ada, channel
+        yang difilter; kalau tak ada juga, channel aktif di sidebar."""
+        accs = []
+        for iid in self.tree.selection():
+            a = self.row_account(iid)
+            if a and a not in accs:
+                accs.append(a)
+        if accs:
+            return accs
+        flt = self.chan_filter.get()
+        if flt and flt != ALL_CH:
+            a = next((x for x in self.conf["accounts"] if chan_name(x) == flt or chan_name(x)[:16] == flt), None)
+            if not a:
+                s = next((x for x in self.sessions if x.get("channel") == flt and x.get("api")), None)
+                a = s.get("api") if s else None
+            if a:
+                return [a]
+        a = self.acc_var.get()
+        return [a] if a else []
+
+    def upcoming_times(self, acc, limit=8):
+        """Jam live otomatis berikutnya untuk channel `acc` (jadwal mingguan + rencana acak harian hari ini)."""
+        now = dt.datetime.now()
+        out = set()
+        for s in self.sessions:
+            if s.get("api") != acc or s.get("daily"):
+                continue
+            times = parse_times(s["start"])[0]
+            for d in range(0, 8):
+                day = now + dt.timedelta(days=d)
+                if DAYS[day.weekday()] not in s["days"]:
+                    continue
+                for tt in times:
+                    at = day.replace(hour=int(tt[:2]), minute=int(tt[3:]), second=0, microsecond=0)
+                    if at > now:
+                        out.add(at)
+        plan = (self.conf.get("plans") or {}).get(acc)
+        if get_chan(acc)["daily"]["on"] and plan and plan.get("date") == now.strftime("%Y-%m-%d"):
+            for tt in plan.get("times", []):
+                if tt not in plan.get("done", []):
+                    at = now.replace(hour=int(tt[:2]), minute=int(tt[3:]), second=0, microsecond=0)
+                    if at > now:
+                        out.add(at)
+        return sorted(out)[:limit]
+
     def start_now(self):
+        """Tombol 'Aktifkan Jadwal': memastikan jadwal channel berjalan sesuai jam yang diatur.
+        TIDAK memulai live sekarang - live baru mulai saat jam jadwalnya tiba."""
+        accs = self.arm_targets()
+        if not accs:
+            return messagebox.showinfo("Info", "Pilih baris jadwal (atau channel di sidebar) dulu")
+        now = dt.datetime.now()
+        report = []
+        for acc in accs:
+            nm = chan_name(acc)
+            if not self.auto_on(acc):
+                if not messagebox.askyesno(
+                        f"Aktifkan jadwal - {nm}",
+                        f"Auto Live channel [{nm}] masih OFF, jadi jadwalnya belum jalan.\n\n"
+                        f"Aktifkan sekarang?\n{self.auto_summary(acc)}\n\n"
+                        "Tidak ada live yang langsung dimulai - live mulai tepat di jam jadwalnya.", parent=self):
+                    report.append(f"[{nm}] tidak diaktifkan (Auto Live tetap OFF)")
+                    continue
+                self.set_auto(acc, True)
+            aid = chan_aid(acc)
+            for rid in [r for r in PAUSED if aid in str(r)]:
+                PAUSED.discard(rid)
+            for rid in [r for r in list(ETERNAL_NEXT) if aid in str(r)]:
+                ETERNAL_NEXT.pop(rid, None)
+            up = self.upcoming_times(acc)
+            if up:
+                lbl = ", ".join((a.strftime("%H:%M") if a.date() == now.date()
+                                 else ("besok " if (a.date() - now.date()).days == 1 else a.strftime("%d/%m "))
+                                 + a.strftime("%H:%M")) for a in up)
+                report.append(f"[{nm}] AKTIF. Live otomatis berikutnya: {lbl}")
+            else:
+                report.append(f"[{nm}] AKTIF, tapi belum ada jam jadwal yang akan datang (cek Hari & Jam di jadwal)")
+            if get_chan(acc)["eternal"]["on"]:
+                report[-1] += "\n      + Live Abadi menyala otomatis"
+            log(report[-1].replace("\n      ", " "))
+        self.refresh()
+        if report:
+            messagebox.showinfo("Jadwal aktif", "\n\n".join(report) +
+                                "\n\nTidak ada live yang dimulai sekarang. Live mulai otomatis di jam-jam di atas "
+                                "selama aplikasi tetap terbuka.", parent=self)
+
+    def live_now(self):
+        """Live LANGSUNG sekarang untuk baris terpilih (bukan menunggu jadwal) - minta konfirmasi dulu."""
+        if not self.tree.selection():
+            return messagebox.showinfo("Info", "Pilih satu baris dulu")
+        if not messagebox.askyesno("Live sekarang",
+                                   "Ini akan LANGSUNG membuat live sekarang untuk baris terpilih, "
+                                   "tidak menunggu jam jadwal.\n\nLanjut?", parent=self):
+            return
+        self._live_now_impl()
+
+    def _live_now_impl(self):
         dm = self.sel_daily()
         if dm:
             ex = self.future_slot_extra(dm[1]) if dm[1] else {}
@@ -5847,7 +6023,7 @@ class App(tk.Tk):
             ETERNAL_NEXT.pop(et[0], None)
             if not self.auto_on(et[1]):
                 # Live Abadi hanya berjalan saat Auto Live channel-nya aktif -> nyalakan otomatis
-                log(f"Start Sekarang pada Live Abadi: Auto Live [{chan_name(et[1])}] dinyalakan otomatis")
+                log(f"Live Abadi: Auto Live [{chan_name(et[1])}] dinyalakan otomatis")
                 self.toggle_auto(et[1])
             return log("Live abadi akan dinyalakan sebentar lagi")
         s = self.current()
@@ -5940,7 +6116,7 @@ class App(tk.Tk):
         log(f"Import selesai: {len(sessions)} sesi, {ns} akun, {nt} token login")
         self.log_accounts()
         if nt:
-            log("Tidak perlu login ulang. Tekan START Auto Live / Start Sekarang seperti biasa.")
+            log("Tidak perlu login ulang. Centang Auto Live tiap channel di sidebar, lalu tekan Aktifkan Jadwal.")
 
     # ---- background
     def scheduler(self):
