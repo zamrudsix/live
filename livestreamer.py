@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LiveStreamer 1.0.8 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.9 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
 
 Baru di 0.6.0 (tampilan):
@@ -510,7 +510,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.8"
+APP_NAME = "LiveStreamer 1.0.9"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -5592,7 +5592,9 @@ class App(tk.Tk):
             PAUSED.discard(et[0])
             ETERNAL_NEXT.pop(et[0], None)
             if not self.auto_on():
-                return messagebox.showinfo("Info", "Tekan START Auto Live dulu untuk menjalankan Live Abadi")
+                # Live Abadi hanya berjalan saat Auto Live aktif -> nyalakan otomatis, tidak perlu menekan tombol lain
+                log("Start Sekarang pada Live Abadi: Auto Live dinyalakan otomatis")
+                self.toggle_auto()
             return log("Live abadi akan dinyalakan sebentar lagi")
         s = self.current()
         if s:
