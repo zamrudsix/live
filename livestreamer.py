@@ -2741,6 +2741,7 @@ class Runner:
         self.paths = []
         self.key_slot = None
         self.failed = False
+        self.t_live = None          # waktu mulai tayang (untuk panel "Sedang LIVE")
         self.final = "Selesai/Habis Durasi"
 
     def stop(self):
@@ -2971,6 +2972,7 @@ class Runner:
                 if dur > 0:
                     total = dur
             t_live = time.time()
+            self.t_live = t_live
             flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
             quick_fails = 0
             first = True
@@ -4825,7 +4827,7 @@ class App(tk.Tk):
             setattr(self, name + "_lbl", lbl)
             setattr(self, name + "_bar", bar)
 
-        pw = ttk.PanedWindow(main, orient="vertical")
+        pw = ttk.PanedWindow(main, orient="horizontal")     # kiri: tabel jadwal | kanan: LIVE + log
         pw.pack(fill="both", expand=True)
 
         # --- tabel
@@ -4863,8 +4865,36 @@ class App(tk.Tk):
         self.bind("<Control-n>", lambda e: self.add())
         pw.add(tcard, weight=3)
 
+        # --- kolom kanan: panel "SEDANG LIVE" (atas) + log aktivitas (bawah)
+        rp = ttk.PanedWindow(pw, orient="vertical")
+        pw.add(rp, weight=2)
+
+        vcard = tk.Frame(rp, bg=P["surface"], highlightthickness=1, highlightbackground=P["border"])
+        vh = ttk.Frame(vcard, style="Card.TFrame", padding=(14, 8, 10, 6))
+        vh.pack(fill="x")
+        ttk.Label(vh, text="SEDANG LIVE", style="CardCap.TLabel").pack(side="left")
+        self.live_cnt = ttk.Label(vh, text="0 tayang", style="Muted.TLabel", font=F(9, True))
+        self.live_cnt.pack(side="right")
+        vb = ttk.Frame(vcard, style="Card.TFrame")
+        vb.pack(fill="both", expand=True, padx=1, pady=(0, 1))
+        self.live_tree = ttk.Treeview(vb, columns=("ch", "judul", "key", "dur"), show="headings",
+                                      selectmode="browse", height=5)
+        for cid, text, w, st in (("ch", "Channel", 90, True), ("judul", "Judul", 150, True),
+                                 ("key", "Key", 56, False), ("dur", "Durasi", 66, False)):
+            self.live_tree.heading(cid, text=text, anchor="w")
+            self.live_tree.column(cid, width=w, anchor="w", stretch=st, minwidth=40)
+        vsb = ttk.Scrollbar(vb, orient="vertical", command=self.live_tree.yview, style="Card.Vertical.TScrollbar")
+        self.live_tree.configure(yscrollcommand=vsb.set)
+        self.live_tree.pack(side="left", fill="both", expand=True)
+        vsb.pack(side="left", fill="y")
+        self.live_tree.tag_configure("lv", foreground=P["ok"])
+        self.live_empty = ttk.Label(self.live_tree, style="Card.TLabel", justify="center", foreground=P["muted"],
+                                    text="Tidak ada channel yang sedang live")
+        self.live_tree.bind("<Double-1>", self.open_live_yt)
+        rp.add(vcard, weight=1)
+
         # --- log
-        lcard = tk.Frame(pw, bg=P["surface"], highlightthickness=1, highlightbackground=P["border"])
+        lcard = tk.Frame(rp, bg=P["surface"], highlightthickness=1, highlightbackground=P["border"])
         lh = ttk.Frame(lcard, style="Card.TFrame", padding=(14, 8, 10, 6))
         lh.pack(fill="x")
         ttk.Label(lh, text="LOG AKTIVITAS", style="CardCap.TLabel").pack(side="left")
@@ -4872,7 +4902,7 @@ class App(tk.Tk):
         ttk.Button(lh, text="Salin", style="Mini.TButton", command=self.copy_log).pack(side="right", padx=(0, 6))
         lb = ttk.Frame(lcard, style="Card.TFrame")
         lb.pack(fill="both", expand=True, padx=1, pady=(0, 1))
-        self.logbox = ScrolledText(lb, height=9, state="disabled", font=F(9, mono=True), wrap="word",
+        self.logbox = ScrolledText(lb, height=9, width=44, state="disabled", font=F(9, mono=True), wrap="word",
                                    bg="#0a0e14", fg="#c3cedd", padx=14, pady=8, highlightthickness=0)
         self.logbox.pack(fill="both", expand=True)
         self.logbox.tag_configure("live", foreground=P["ok"], font=F(9, True, mono=True))
@@ -4881,9 +4911,52 @@ class App(tk.Tk):
         self.logbox.tag_configure("err", foreground="#ff9a9a", background="#2c1a1f")
         self.logbox.tag_configure("warn", foreground=P["warn"])
         self.logbox.tag_configure("ok", foreground="#6ee7b7")
-        pw.add(lcard, weight=1)
+        rp.add(lcard, weight=2)
 
         self.sys_tick()
+
+    @staticmethod
+    def _fmt_elapsed(sec):
+        sec = max(0, int(sec))
+        return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}"
+
+    def update_live_panel(self):
+        """Isi panel 'SEDANG LIVE': semua channel/live yang statusnya LIVE sekarang (diperbarui tiap detik)."""
+        rows = {}
+        now = time.time()
+        for rid, r in list(RUNNING.items()):
+            if self.rstat.get(rid) != "LIVE":
+                continue
+            ss = r.s
+            lines = (ss.get("title_src") or "").splitlines()
+            title = ss.get("_title") or (lines[0] if lines else "") or "Live Stream"
+            key = self.keys.get(rid, "") or ""
+            rows[rid] = (chan_name(ss.get("api")) if ss.get("api") else "-", title,
+                         ("\u2026" + key[-4:]) if key else "-",
+                         self._fmt_elapsed(now - r.t_live) if r.t_live else "-")
+        tv = self.live_tree
+        for iid in tv.get_children():
+            if iid not in rows:
+                tv.delete(iid)
+        for iid, vals in sorted(rows.items(), key=lambda kv: (kv[1][0].lower(), kv[0])):
+            if tv.exists(iid):
+                tv.item(iid, values=vals)
+            else:
+                tv.insert("", "end", iid=iid, values=vals, tags=("lv",))
+        chans = len({v[0] for v in rows.values()})
+        self.live_cnt.config(text=(f"{len(rows)} tayang \u00b7 {chans} channel" if rows else "0 tayang"))
+        if rows:
+            self.live_empty.place_forget()
+        else:
+            self.live_empty.place(relx=0.5, rely=0.5, anchor="center")
+
+    def open_live_yt(self, e=None):
+        """Dobel klik baris di panel LIVE -> buka siaran itu di browser."""
+        iid = self.live_tree.focus()
+        r = RUNNING.get(iid)
+        if r and r.bid:
+            import webbrowser
+            webbrowser.open(f"https://www.youtube.com/watch?v={r.bid}")
 
     def clear_log(self):
         self.logbox.config(state="normal")
@@ -5626,6 +5699,10 @@ class App(tk.Tk):
                 bar["value"] = val
                 bar.config(style=("MeterHot" if val >= 90 else "MeterWarn" if val >= 75 else "Meter")
                            + ".Horizontal.TProgressbar")
+        except Exception:
+            pass
+        try:
+            self.update_live_panel()
         except Exception:
             pass
         now = dt.datetime.now()
