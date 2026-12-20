@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LiveStreamer 1.0.6 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.7 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
 
 Baru di 0.6.0 (tampilan):
@@ -510,7 +510,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.6"
+APP_NAME = "LiveStreamer 1.0.7"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -4940,34 +4940,8 @@ class App(tk.Tk):
             p = next((x for x in lst if not token_state(x).startswith("sudah login")), None) \
                 or (lst[0] if lst else chan)
         st = token_state(p)
-        if DRIVE_PUBLIC:
-            # Link publik kadang kena batas kuota unduhan Google. Izin Drive (hanya baca) dipakai
-            # HANYA sebagai jalur cadangan otomatis saat link publik ditolak.
-            if st == "sudah login":
-                use_drive = True
-            else:
-                use_drive = bool(messagebox.askyesno(
-                    "Login / Tes", "Tambah izin Google Drive (hanya baca) sebagai jalur CADANGAN?\n\n"
-                    "Dipakai otomatis hanya saat link publik Drive ditolak Google "
-                    "(kuota unduhan habis). Perlu login Google sekali lagi.\n"
-                    "Tidak = YouTube saja."))
-        elif st == "sudah login":
-            use_drive = True
-        elif st.startswith("sudah login"):   # token YouTube saja
-            use_drive = bool(messagebox.askyesno(
-                "Login / Tes", "Token sekarang hanya izin YouTube (tanpa Google Drive).\n\n"
-                "Tambah izin Google Drive juga? (perlu login Google sekali lagi)\n"
-                "Tidak = hanya verifikasi koneksi YouTube."))
-        else:
-            a = messagebox.askyesnocancel(
-                "Login / Tes", "Pakai Google Drive untuk video / thumbnail?\n\n"
-                "Ya = izin YouTube + Google Drive\n"
-                "Tidak = YouTube saja (pilih ini kalau halaman login Google menampilkan "
-                "'Service unavailable')\n"
-                "Batal = jangan login sekarang")
-            if a is None:
-                return
-            use_drive = bool(a)
+        # Tanpa pertanyaan: login baru = izin YouTube saja. Token lama yang sudah berizin Drive tetap dipertahankan.
+        use_drive = (st == "sudah login")
 
         def work():
             try:
@@ -4992,8 +4966,6 @@ class App(tk.Tk):
                         log(f"Google Drive OK: {u['user']['emailAddress']}")
                     except Exception as e:
                         log(f"Google Drive belum bisa dipakai: {e}  -> aktifkan 'Google Drive API' di Google Cloud Console project ini")
-                else:
-                    log("Login YouTube saja. Video/thumbnail Google Drive dibaca lewat link publik (Anyone with the link), tanpa jalur cadangan login." if DRIVE_PUBLIC else "Mode YouTube saja: video/thumbnail dari Google Drive tidak bisa dipakai (pakai file lokal).")
                 self.auto_backup()
             except Exception as e:
                 log(f"Login gagal: {e}")

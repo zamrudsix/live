@@ -20,6 +20,8 @@ UninstallDisplayIcon={app}\LiveStreamer.exe
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
 ArchitecturesInstallIn64BitMode=x64compatible
 
 [Tasks]
@@ -34,6 +36,15 @@ Source: "install-ffmpeg.ps1"; Flags: dontcopy
 Name: "{autoprograms}\LiveStreamer"; Filename: "{app}\LiveStreamer.exe"
 Name: "{autodesktop}\LiveStreamer"; Filename: "{app}\LiveStreamer.exe"; Tasks: desktopicon
 Name: "{userstartup}\LiveStreamer"; Filename: "{app}\LiveStreamer.exe"; Tasks: startup
+
+[UninstallRun]
+; tutup aplikasi (+ ffmpeg anak-prosesnya) supaya foldernya bisa terhapus semua
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /T /IM LiveStreamer.exe"; Flags: runhidden; RunOnceId: "KillApp"
+
+[UninstallDelete]
+; hapus SELURUH folder aplikasi, termasuk file yang dibuat aplikasi sendiri
+; (sessions.json, config.json, tokens, secrets, backup, cache, ffmpeg.exe, ffprobe.exe, dst.)
+Type: filesandordirs; Name: "{app}"
 
 [Run]
 Filename: "{app}\LiveStreamer.exe"; Description: "Jalankan LiveStreamer"; Flags: nowait postinstall skipifsilent
