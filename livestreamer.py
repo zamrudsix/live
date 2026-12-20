@@ -1,7 +1,15 @@
 ﻿#!/usr/bin/env python3
 """
-LiveStreamer 1.0.12 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.13 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 1.0.13:
+- Auto Translate dibuat seperti Live Abadi: judul & deskripsi diterjemahkan saat live berjalan, tetapi
+  dipasang ke YouTube SETELAH live selesai (VOD). Selama live/upcoming YouTube menerima lalu membuang
+  terjemahan, jadi dulu hasilnya sering kosong. Sekarang: tunggu status complete -> update
+  (defaultLanguage + defaultAudioLanguage diisi, terjemahan lama digabung) -> dibaca ulang sebagai bukti
+  ("TERSIMPAN di YouTube" di log). Belum tersimpan = cek ulang 20d, 1m, 3m, 10m, 30m, 1j (maks 4x update,
+  berhenti bila kuota habis).
 
 Baru di 1.0.10:
 - Auto Live PER CHANNEL di sidebar: satu centang untuk tiap channel (5 channel = 5 pengaturan sendiri-sendiri),
@@ -525,7 +533,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.12"
+APP_NAME = "LiveStreamer 1.0.13"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -2758,6 +2766,9 @@ class Runner:
         self.failed = False
         self.t_live = None          # waktu mulai tayang (untuk panel "Sedang LIVE")
         self.final = "Selesai/Habis Durasi"
+        self.tr_args = None         # (judul, deskripsi, tags, kategori) bila Auto Translate aktif
+        self.tr_data = None         # (bahasa asli YouTube, {kode: {title, description}})
+        self.tr_ready = threading.Event()
 
     def stop(self):
         self.stop_flag = True
@@ -2806,27 +2817,113 @@ class Runner:
             if self.send_thumb(yt, thumb):
                 return
 
-    def apply_translations(self, yt, title, desc, tags, cat_id):
-        """Jalan di thread terpisah setelah live nyala: terjemahkan judul & deskripsi lalu pasang sebagai
-        localizations video. Gagal = live tetap jalan."""
+    # Auto translate gaya "Live Abadi": YouTube menerima lalu MEMBUANG localizations selama live/upcoming,
+    # jadi terjemahan disiapkan saat live berjalan, dipasang SETELAH live complete (VOD), lalu dibaca ulang
+    # dari YouTube sebagai bukti. Gagal = dicoba lagi bertahap (hemat kuota: maks 4x update).
+    TR_DELAYS = [20, 60, 180, 600, 1800, 3600]
+    TR_MAX_PUT = 4
+
+    def prepare_translations(self, title, desc):
+        """Thread: terjemahkan judul & deskripsi saat live berjalan (tidak memakai kuota update)."""
         sid = self.s["id"]
         try:
             langs = list(self.s.get("tr_langs") or [])
             src = self.s.get("tr_src") or "id"
-            log(f"Auto translate: menerjemahkan ke {len(langs)} bahasa (bahasa asli: {src})...", sid)
-            default, loc = build_localizations(yt, title, desc, langs, src, sid)
-            if not loc:
-                return log("Auto translate: tidak ada terjemahan yang berhasil dipasang", sid)
-            yt.videos().update(
-                part="snippet,localizations",
-                body={"id": self.bid,
-                      "snippet": {"title": title, "description": desc, "categoryId": cat_id,
-                                  "tags": tags, "defaultLanguage": default},
-                      "localizations": loc},
-            ).execute()
-            log(f"Auto translate: {len(loc)} bahasa terpasang di live", sid)
+            log(f"Auto translate: menerjemahkan ke {len(langs)} bahasa (bahasa asli: {src}). "
+                "Dipasang ke YouTube setelah live selesai.", sid)
+            yt = get_service(self.s["api"], False)
+            self.tr_data = build_localizations(yt, title, desc, langs, src, sid)
+            log(f"Auto translate: {len(self.tr_data[1])} terjemahan siap, menunggu live selesai", sid)
         except Exception as e:
-            log(f"Auto translate gagal (live tetap jalan): {e}", sid)
+            log(f"Auto translate: persiapan gagal ({e}), dicoba lagi setelah live selesai", sid)
+        finally:
+            self.tr_ready.set()
+
+    def _tr_read(self, yt):
+        items = yt.videos().list(part="snippet,localizations", id=self.bid).execute().get("items", [])
+        return items[0] if items else None
+
+    @staticmethod
+    def _tr_missing(have, want):
+        """Kode yang belum tersimpan di YouTube (kolom judul kosong / beda dari yang dikirim)."""
+        have = {k.lower(): v for k, v in (have or {}).items()}
+        miss = []
+        for code, v in want.items():
+            h = have.get(code.lower())
+            if not h or not (h.get("title") or "").strip():
+                miss.append(code)
+            elif h.get("title", "").strip() != v["title"].strip():
+                miss.append(code + "!=judul")
+        return miss
+
+    def _tr_complete(self, yt):
+        items = yt.liveBroadcasts().list(part="status", id=self.bid).execute().get("items", [])
+        st = items[0]["status"]["lifeCycleStatus"] if items else ""
+        return st.lower() == "complete", st or "tidak diketahui"
+
+    def apply_translations_vod(self, title, desc, tags, cat_id):
+        """Thread (setelah live berhenti): tunggu complete -> pasang localizations -> baca ulang sebagai bukti."""
+        sid = self.s["id"]
+        puts, tries = 0, 0
+        try:
+            self.tr_ready.wait(timeout=600)
+            while True:
+                try:
+                    yt = get_service(self.s["api"], False)
+                    if not self.tr_data or not self.tr_data[1]:
+                        langs = list(self.s.get("tr_langs") or [])
+                        self.tr_data = build_localizations(yt, title, desc, langs, self.s.get("tr_src") or "id", sid)
+                    default, loc = self.tr_data
+                    if not loc:
+                        return log("Auto translate: tidak ada terjemahan yang berhasil dibuat", sid)
+                    done, st = self._tr_complete(yt)
+                    if not done:
+                        why = f"siaran YouTube masih {st}, YouTube membuang kolom sebelum VOD"
+                    else:
+                        it = self._tr_read(yt)
+                        if not it:
+                            why = "video belum siap dibaca"
+                        else:
+                            miss = self._tr_missing(it.get("localizations"), loc)
+                            if not miss:
+                                return log(f"TERSIMPAN di YouTube: {len(loc)} bahasa terjemahan judul & deskripsi"
+                                           + (" (sudah ada, tanpa update ekstra)" if puts == 0 else ""), sid)
+                            if puts >= self.TR_MAX_PUT:
+                                return log(f"Auto translate: batas {self.TR_MAX_PUT}x update tercapai, belum tersimpan: "
+                                           + ", ".join(miss[:8]), sid)
+                            sn = it["snippet"]
+                            merged = dict(it.get("localizations") or {})
+                            merged.update(loc)
+                            merged.pop(default, None)
+                            yt.videos().update(
+                                part="snippet,localizations",
+                                body={"id": self.bid,
+                                      "snippet": {"title": sn.get("title") or title,
+                                                  "description": sn.get("description", desc),
+                                                  "categoryId": sn.get("categoryId") or cat_id,
+                                                  "tags": sn.get("tags") or tags,
+                                                  "defaultLanguage": default,
+                                                  "defaultAudioLanguage": default},
+                                      "localizations": merged}).execute()
+                            puts += 1
+                            it2 = self._tr_read(yt)
+                            miss2 = self._tr_missing((it2 or {}).get("localizations"), loc)
+                            if not miss2:
+                                return log(f"TERSIMPAN di YouTube: {len(loc)} bahasa terjemahan judul & deskripsi "
+                                           f"(dibaca ulang, update ke-{puts})", sid)
+                            why = "YouTube belum menyimpan kolom: " + ", ".join(miss2[:8])
+                except Exception as e:
+                    why = str(e)[:160]
+                    if "quota" in why.lower() or "dailylimit" in why.lower():
+                        return log(f"Auto translate berhenti: kuota YouTube API habis ({why})", sid)
+                if tries >= len(self.TR_DELAYS):
+                    return log(f"Auto translate: belum tersimpan setelah {tries + 1}x cek - {why}", sid)
+                wait = self.TR_DELAYS[tries]
+                tries += 1
+                log(f"Auto translate belum tersimpan ({why}) - cek lagi {wait}s (update {puts}/{self.TR_MAX_PUT})", sid)
+                time.sleep(wait)
+        except Exception as e:
+            log(f"Auto translate gagal: {e}", sid)
 
     def take_key(self, yt):
         """Ambil 1 stream key yang sedang tidak dipakai live lain.
@@ -3007,8 +3104,9 @@ class Runner:
                     log("ffmpeg jalan, stream dikirim ke YouTube (video asli, tanpa encode)", sid)
                     ui_q.put((sid, "LIVE", None))
                     if s.get("tr_on") and s.get("tr_langs"):
-                        threading.Thread(target=self.apply_translations, daemon=True, args=(
-                            yt, title, desc, tags, CATEGORIES.get(s["category"], "1"))).start()
+                        self.tr_args = (title, desc, tags, CATEGORIES.get(s["category"], "1"))
+                        threading.Thread(target=self.prepare_translations, daemon=True,
+                                         args=self.tr_args[:2]).start()
                     if thumb and not thumb_ok:
                         threading.Thread(target=self.retry_thumb, args=(yt, thumb), daemon=True).start()
                     first = False
@@ -3064,6 +3162,8 @@ class Runner:
                     broadcastStatus="complete", id=self.bid, part="status").execute()
             except Exception:
                 pass
+            if self.tr_args:
+                threading.Thread(target=self.apply_translations_vod, daemon=True, args=self.tr_args).start()
 
 
 def launch(s, tag=None, extra=None):
@@ -3191,8 +3291,9 @@ class LangDialog(tk.Toplevel):
         self.info.pack(anchor="w", pady=(6, 0))
         ttk.Label(f, foreground=MUTED, wraplength=760, justify="left", text=(
             "Judul & deskripsi diterjemahkan otomatis (Google Translate) lalu dipasang ke live sebagai "
-            "terjemahan YouTube. Bahasa yang tidak dikenal YouTube dilewati otomatis. Tiap bahasa menambah "
-            "kuota API: kira-kira 50 unit per live untuk semua bahasa sekaligus (1 panggilan update).")
+            "terjemahan YouTube SETELAH live selesai (YouTube membuang terjemahan selama masih live). Bahasa yang "
+            "tidak dikenal YouTube dilewati otomatis. Kuota API: kira-kira 50 unit per live untuk semua bahasa "
+            "sekaligus (1 panggilan update), lalu dibaca ulang untuk memastikan tersimpan.")
         ).pack(anchor="w", pady=(2, 0))
         bb = ttk.Frame(f)
         bb.pack(anchor="e", pady=(8, 0))
