@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LiveStreamer 1.0.7 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.8 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
 
 Baru di 0.6.0 (tampilan):
@@ -510,7 +510,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.7"
+APP_NAME = "LiveStreamer 1.0.8"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -556,6 +556,7 @@ CACHE_MAX_GB = 30  # cache Drive otomatis dipangkas (file terlama dulu) bila mel
 os.environ["OAUTHLIB_RELAX_TOKEN_SCOPE"] = "1"
 SCOPES = ["https://www.googleapis.com/auth/youtube",
           "https://www.googleapis.com/auth/drive.readonly"]
+ALL_CH = "Semua channel"   # nilai filter channel di tabel utama = tampilkan semua
 DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 CATEGORIES = {
     "Film & Animasi": "1", "Otomotif": "2", "Musik": "10", "Hewan": "15",
@@ -4639,8 +4640,13 @@ class App(tk.Tk):
         ttk.Separator(tb, orient="vertical").pack(side="left", fill="y", padx=10, pady=4)
         ttk.Button(tb, text="\u25b6  Start Sekarang", command=self.start_now, style="Tool.TButton").pack(side="left", padx=1)
         ttk.Button(tb, text="\u25a0  Stop", command=self.stop, style="Tool.TButton").pack(side="left", padx=1)
-        ttk.Label(tb, text="Dobel klik = edit  \u00b7  klik kanan = menu", style="Muted.TLabel",
-                  font=F(9)).pack(side="right")
+        # filter channel: pilih 1 channel supaya tabel hanya menampilkan jadwal channel itu
+        self.chan_filter = tk.StringVar(value=ALL_CH)
+        self._seen = set()
+        self.filter_cb = ttk.Combobox(tb, textvariable=self.chan_filter, values=[ALL_CH], state="readonly", width=22)
+        self.filter_cb.pack(side="right")
+        ttk.Label(tb, text="\u25bd  Channel", style="Muted.TLabel", font=F(9, True)).pack(side="right", padx=(0, 6))
+        self.filter_cb.bind("<<ComboboxSelected>>", lambda e: (self.filter_cb.selection_clear(), self.refresh()))
 
         # --- status bawah
         sbar = ttk.Frame(main)
@@ -5131,6 +5137,10 @@ class App(tk.Tk):
         values[7] = mask_key(values[7])
         values[3] = fmt_video(values[3])
         vals = list(values[:-1]) + [f"{STATUS_STYLE[kind][2]}  {st}", "\u22ef"]
+        self._seen.add(str(values[1]))
+        flt = self.chan_filter.get()
+        if flt != ALL_CH and str(values[1]) != flt:
+            return   # disaring: bukan channel yang dipilih di dropdown
         grp = "grp:" + str(values[1])
         if not self.tree.exists(grp):
             self.tree.insert("", "end", iid=grp, values=[""] * len(self.COLS), tags=("grp",),
@@ -5182,6 +5192,7 @@ class App(tk.Tk):
         self.tree.delete(*self.tree.get_children())
         self._ri = 0
         self._kc = {}
+        self._seen = set()
         self.daily_map = {}
         for g in self.tree.get_children():
             if g.startswith("grp:") and not self.tree.item(g, "open"):
@@ -5276,6 +5287,11 @@ class App(tk.Tk):
             self.put_row(rid, (
                 "\u221e", chan_name(acc)[:16], title, vid, "Live Abadi", ee.get("start") or "24 jam", "nonstop",
                 self.keys.get(rid, "") or self.planned_key({"api": acc, "copies": 1}), self.eternal_status(acc, rid)))
+        flt = self.chan_filter.get()
+        if flt != ALL_CH and flt not in self._seen:   # channel yang difilter sudah tidak punya baris -> tampilkan semua
+            self.chan_filter.set(ALL_CH)
+            return self.refresh()
+        self.filter_cb.config(values=[ALL_CH] + sorted(self._seen, key=str.lower))
         self.finish_groups()
         keep = [i for i in sel if self.tree.exists(i) and not i.startswith("grp:")]
         if keep:
@@ -5290,7 +5306,8 @@ class App(tk.Tk):
         self.stat_done.set(kc.get("done", 0), "sudah jalan hari ini")
         self.stat_err.set(kc.get("err", 0), "perlu dicek di log" if kc.get("err") else "semua aman")
         self.foot.config(text=f"{total} baris   \u00b7   {len(self.sessions)} jadwal   \u00b7   "
-                              f"{n_daily} channel acak harian   \u00b7   {n_et} live abadi")
+                              f"{n_daily} channel acak harian   \u00b7   {n_et} live abadi   \u00b7   "
+                              "dobel klik = edit   \u00b7   klik kanan = menu")
         if total:
             self.empty_lbl.place_forget()
         else:
