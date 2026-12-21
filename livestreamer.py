@@ -3652,9 +3652,11 @@ class SessionDialog(tk.Toplevel):
     STR_KEYS = ("channel", "api", "title_mode", "title_src", "video_mode", "video_src",
                 "thumb_mode", "thumb_src", "category", "tags", "start", "privacy")
 
-    def __init__(self, parent, accounts, data):
+    def __init__(self, parent, accounts, data, is_new=False):
         super().__init__(parent)
         self.title("Sesi Stream")
+        self.switch_api = None
+        self._cur_api = data.get("api", "")
         self.transient(parent)
         self.grab_set()
         self.bind("<Escape>", lambda e: self.destroy())
@@ -3731,9 +3733,22 @@ class SessionDialog(tk.Toplevel):
         lab(b, 0, "Nama channel", "penanda di tabel utama")
         ttk.Entry(b, textvariable=self.v["channel"]).grid(row=0, column=1, columnspan=3, sticky="ew", pady=5)
         lab(b, 1, "Akun / API", "pemilik channel")
-        ttk.Combobox(b, textvariable=self.v["api"], values=accounts, state="readonly"
-                     ).grid(row=1, column=1, columnspan=3, sticky="ew", pady=5)
-        hint(b, 2, "Daftar akun diambil dari Pengaturan Channel. Pilih akun Google yang memiliki channel YouTube tujuan.")
+        api_cb = ttk.Combobox(b, textvariable=self.v["api"], values=accounts, state="readonly")
+        api_cb.grid(row=1, column=1, columnspan=3, sticky="ew", pady=5)
+
+        def on_api(_=None):
+            new = self.v["api"].get()
+            if not is_new or new == self._cur_api:
+                return
+            if messagebox.askyesno("Ganti channel", "Muat pengaturan tersimpan milik channel ini?\n"
+                                   "(isian yang sedang diketik di form ini akan diganti)", parent=self):
+                self.switch_api = new
+                self.destroy()
+            else:
+                self._cur_api = new
+        api_cb.bind("<<ComboboxSelected>>", on_api)
+        hint(b, 2, "Daftar akun diambil dari Pengaturan Channel. Pilih akun Google yang memiliki channel YouTube tujuan. "
+                   "Pengaturan sesi diingat per channel: jadwal baru di channel ini otomatis berisi pengaturan terakhirnya.")
 
         # ---------- 2. Konten Live
         b = card("\u270e", "Konten Live",
@@ -6116,16 +6131,26 @@ class App(tk.Tk):
         return None
 
     # ---- actions
-    def add(self):
+    def session_from_tpl(self, api):
+        """Sesi baru berisi pengaturan tersimpan MILIK channel `api` saja (channel A tidak bercampur dengan B).
+        Channel yang belum pernah disetting dapat form kosong."""
         s = new_session()
-        s["api"] = self.acc_var.get()
-        s["channel"] = (self.conf.get("names") or {}).get(s["api"], "")
-        tpl = (self.conf.get("session_tpl") or {})
-        tpl = tpl.get(s["api"]) or tpl.get("_last")
-        if tpl:   # pakai pengaturan terakhir channel ini (tetap ada walau semua jadwal sudah dihapus)
+        s["api"] = api
+        s["channel"] = (self.conf.get("names") or {}).get(api, "")
+        tpl = (self.conf.get("session_tpl") or {}).get(api)
+        if tpl:   # pengaturan terakhir channel ini (tetap ada walau semua jadwal sudah dihapus)
             keep = {k: v for k, v in tpl.items() if k not in ("id", "last_run", "fired", "api", "channel")}
             s.update(json.loads(json.dumps(keep)))
-        dlg = SessionDialog(self, self.conf["accounts"], s)
+        s["daily"] = False
+        return s
+
+    def add(self):
+        api = self.acc_var.get()
+        while True:
+            dlg = SessionDialog(self, self.conf["accounts"], self.session_from_tpl(api), is_new=True)
+            if dlg.switch_api is None:
+                break
+            api = dlg.switch_api      # ganti channel di dalam dialog -> muat ulang pengaturan channel itu
         if dlg.result:
             self.remember_tpl(dlg.result)
             self.sessions.append(dlg.result)
@@ -6139,7 +6164,6 @@ class App(tk.Tk):
             t = json.loads(json.dumps(t))
             tpls = self.conf.setdefault("session_tpl", {})
             tpls[sess.get("api", "")] = t
-            tpls["_last"] = t
             self.save_conf()
         except Exception as ex:
             log(f"Gagal simpan pengaturan terakhir: {ex}")
