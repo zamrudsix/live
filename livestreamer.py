@@ -1111,6 +1111,7 @@ def default_chan():
                   "c_thumb_mode": "RandomFromFolder", "c_thumb_src": "", "c_category": FOLLOW,
                   "c_tags": "", "c_privacy": FOLLOW, "c_dur_on": False, "c_hours": 1, "c_minutes": 0,
                   "c_nonstop": False, "c_copies": 0,
+                  "c_hours_max": 0, "c_minutes_max": 0, "c_end_early_min": 0, "c_end_early": 0,
                   "tr_on": False, "tr_src": "id", "tr_langs": [], "tr_title": "", "tr_desc": ""},
         "eternal": {"on": False, "title": "", "desc": "", "tr_on": False, "tr_src": "id", "tr_langs": [],
                     "tr_title": "", "tr_desc": "",
@@ -3525,6 +3526,10 @@ class ContentForm(ttk.Frame):
         self.mm = tk.IntVar(value=to_int(d.get("c_minutes"), 0))
         self.nonstop = tk.BooleanVar(value=bool(d.get("c_nonstop")))
         self.copies = tk.IntVar(value=max(0, to_int(d.get("c_copies"), 0)))
+        self.hh_max = tk.IntVar(value=max(0, to_int(d.get("c_hours_max"), 0)))
+        self.mm_max = tk.IntVar(value=max(0, to_int(d.get("c_minutes_max"), 0)))
+        self.ee_min = tk.IntVar(value=max(0, to_int(d.get("c_end_early_min"), 0)))
+        self.ee_max = tk.IntVar(value=max(0, to_int(d.get("c_end_early"), 0)))
         r = 0
         ttk.Label(self, foreground=MUTED, wraplength=620, justify="left", text=(
             "Diisi di sini = dipakai di SEMUA live Mode Acak Harian. Kolom yang dikosongkan mengikuti sesi di daftar "
@@ -3570,6 +3575,27 @@ class ContentForm(ttk.Frame):
         ttk.Checkbutton(df, text="Nonstop", variable=self.nonstop).pack(side="left")
         ttk.Label(df, foreground=MUTED, text="  (tidak dicentang = durasi ikut sesi)").pack(side="left")
         r += 1
+        ttk.Label(self, text="Durasi maksimum").grid(row=r, column=0, sticky="w", **pad)
+        dm = ttk.Frame(self)
+        dm.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
+        ttk.Spinbox(dm, from_=0, to=48, textvariable=self.hh_max, width=4).pack(side="left")
+        ttk.Label(dm, text="jam").pack(side="left", padx=(2, 8))
+        ttk.Spinbox(dm, from_=0, to=59, textvariable=self.mm_max, width=4).pack(side="left")
+        ttk.Label(dm, text="menit").pack(side="left", padx=(2, 8))
+        ttk.Label(dm, foreground=MUTED, text="  durasi diacak antara Min dan Maks (0 = tetap sebesar Min)").pack(side="left")
+        r += 1
+        ttk.Label(self, text="End stream lebih awal").grid(row=r, column=0, sticky="w", **pad)
+        ef = ttk.Frame(self)
+        ef.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
+        ttk.Label(ef, text="Min").pack(side="left", padx=(0, 4))
+        ttk.Spinbox(ef, from_=0, to=600, textvariable=self.ee_min, width=4).pack(side="left")
+        ttk.Label(ef, text="menit").pack(side="left", padx=(2, 12))
+        ttk.Label(ef, text="Maks").pack(side="left", padx=(0, 4))
+        ttk.Spinbox(ef, from_=0, to=600, textvariable=self.ee_max, width=4).pack(side="left")
+        ttk.Label(ef, text="menit").pack(side="left", padx=(2, 8))
+        ttk.Label(ef, foreground=MUTED, text="  ikut centang 'Atur di sini'. Contoh 1 jam, Min 5 Maks 10 -> berakhir menit 50-55"
+                  ).pack(side="left")
+        r += 1
         ttk.Label(self, text="Live serentak").grid(row=r, column=0, sticky="w", **pad)
         cf = ttk.Frame(self)
         cf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
@@ -3593,7 +3619,11 @@ class ContentForm(ttk.Frame):
             "c_dur_on": bool(self.dur_on.get()), "c_hours": max(0, to_int(self.hh.get(), 0)),
             "c_minutes": max(0, to_int(self.mm.get(), 0)), "c_nonstop": bool(self.nonstop.get()),
             "c_copies": max(0, min(50, to_int(self.copies.get(), 0))),
+            "c_hours_max": max(0, to_int(self.hh_max.get(), 0)),
+            "c_minutes_max": max(0, to_int(self.mm_max.get(), 0)),
+            "c_end_early": max(0, to_int(self.ee_max.get(), 0)),
         }
+        out["c_end_early_min"] = min(max(0, to_int(self.ee_min.get(), 0)), out["c_end_early"])
         out.update(self.tr.get())
         return out
 
@@ -3880,12 +3910,74 @@ class SessionDialog(tk.Toplevel):
         ttk.Label(cf, text="live").pack(side="left", padx=(4, 0))
         hint(b, 5, "Dinyalakan bersamaan pada jam mulai, tiap live memakai 1 stream key berbeda "
                    "(atur key di Pengaturan Channel).")
+        cpf = ttk.Frame(b)
+        cpf.grid(row=6, column=0, columnspan=4, sticky="w", pady=(10, 0))
+        ttk.Button(cpf, text="Salin ke semua jadwal", command=self.copy_to_all).pack(side="left")
+        ttk.Label(cpf, foreground=MUTED, text="  menyalin pengaturan sesi ini ke semua sesi lain di channel yang sama; "
+                  "Hari & Jam mulai TIDAK diubah").pack(side="left")
 
         ttk.Label(foot, style="FootMuted.TLabel", text="Esc = batal").pack(side="left")
         ttk.Button(foot, text="Simpan", style="Accent.TButton", command=self.ok).pack(side="right")
         ttk.Button(foot, text="Batal", command=self.destroy).pack(side="right", padx=(0, 8))
         fit_dialog(self, min_w=1020, scroll=sc, footer=foot)
         self.wait_window()
+
+    DUR_KEYS = ("hours", "minutes", "hours_max", "minutes_max", "nonstop", "end_early_min", "end_early", "copies")
+    OTHER_KEYS = ("category", "tags", "privacy")
+    CONTENT_KEYS = ("title_mode", "title_src", "desc", "video_mode", "video_src", "thumb_mode", "thumb_src",
+                    "tr_on", "tr_src", "tr_langs", "tr_title", "tr_desc")
+
+    def copy_to_all(self):
+        """Salin pengaturan sesi ini ke semua sesi lain di channel yang sama. Hari & jam mulai tidak disentuh."""
+        app = self.master
+        me = self.data.get("id")
+        targets = [x for x in getattr(app, "sessions", []) if x.get("id") != me and x.get("api") == self.v["api"].get()]
+        if not targets:
+            return messagebox.showinfo("Info", "Tidak ada sesi lain di channel ini.", parent=self)
+        win = tk.Toplevel(self)
+        win.title("Salin ke semua jadwal")
+        win.transient(self)
+        win.grab_set()
+        win.bind("<Escape>", lambda e: win.destroy())
+        c_dur, c_oth, c_con = tk.BooleanVar(value=True), tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        ttk.Label(win, wraplength=460, justify="left", text=(
+            f"Salin ke {len(targets)} sesi lain di channel ini. Hari & Jam mulai tiap sesi TIDAK diubah.\n"
+            "Pilih yang mau disalin:")).pack(anchor="w", padx=16, pady=(14, 6))
+        ttk.Checkbutton(win, variable=c_dur, text="Durasi Min/Maks, End stream Min/Maks, Nonstop, Live serentak"
+                        ).pack(anchor="w", padx=24, pady=2)
+        ttk.Checkbutton(win, variable=c_oth, text="Kategori, Tags, Privasi").pack(anchor="w", padx=24, pady=2)
+        ttk.Checkbutton(win, variable=c_con, text="Judul, Deskripsi, Video, Thumbnail, Translate"
+                        ).pack(anchor="w", padx=24, pady=2)
+
+        def go():
+            keys = (self.DUR_KEYS if c_dur.get() else ()) + (self.OTHER_KEYS if c_oth.get() else ()) \
+                + (self.CONTENT_KEYS if c_con.get() else ())
+            if not keys:
+                return win.destroy()
+            snap = self.snapshot()
+            snap["hours"] = max(0, to_int(self.v["hours"].get(), 0))
+            snap["minutes"] = max(0, to_int(self.v["minutes"].get(), 0))
+            snap["nonstop"] = bool(self.v["nonstop"].get())
+            for k in ("hours_max", "minutes_max", "end_early", "end_early_min"):
+                snap[k] = max(0, to_int(self.v[k].get(), 0))
+            snap["end_early_min"] = min(snap["end_early_min"], snap["end_early"])
+            snap["copies"] = max(1, min(50, to_int(self.v["copies"].get(), 1)))
+            for x in targets:
+                for k in keys:
+                    if k in snap:
+                        x[k] = json.loads(json.dumps(snap[k]))
+            try:
+                app.save_data()
+                app.refresh()
+            except Exception as ex:
+                log(f"Salin ke semua jadwal: {ex}")
+            win.destroy()
+            messagebox.showinfo("Selesai", f"Pengaturan disalin ke {len(targets)} sesi.", parent=self)
+        bf = ttk.Frame(win)
+        bf.pack(fill="x", padx=16, pady=(10, 14))
+        ttk.Button(bf, text="Salin", style="Accent.TButton", command=go).pack(side="right")
+        ttk.Button(bf, text="Batal", command=win.destroy).pack(side="right", padx=(0, 8))
+        center_window(win)
 
     def snapshot(self):
         d = dict(self.data)
@@ -5774,6 +5866,8 @@ class App(tk.Tk):
         if d["c_dur_on"]:
             c["hours"], c["minutes"] = max(0, to_int(d["c_hours"], 0)), max(0, to_int(d["c_minutes"], 0))
             c["nonstop"] = bool(d["c_nonstop"])
+            c["hours_max"], c["minutes_max"] = max(0, to_int(d.get("c_hours_max"), 0)), max(0, to_int(d.get("c_minutes_max"), 0))
+            c["end_early"], c["end_early_min"] = max(0, to_int(d.get("c_end_early"), 0)), max(0, to_int(d.get("c_end_early_min"), 0))
         if to_int(d["c_copies"], 0) >= 1:
             c["copies"] = min(50, to_int(d["c_copies"], 1))
         if tr_active(d):
