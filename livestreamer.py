@@ -3990,7 +3990,11 @@ class SessionDialog(tk.Toplevel):
         me = self.data.get("id")
         targets = [x for x in getattr(app, "sessions", []) if x.get("id") != me and x.get("api") == self.v["api"].get()]
         if not targets:
-            return messagebox.showinfo("Info", "Tidak ada sesi lain di channel ini.", parent=self)
+            n = len(parse_times(self.times_box.get("1.0", "end-1c"))[0])
+            return messagebox.showinfo(
+                "Info", "Belum ada sesi lain di channel ini, jadi tidak ada yang disalin.\n\n"
+                f"Semua jam mulai di sesi ini ({n} jadwal) sudah memakai pengaturan yang sama. "
+                "Tombol ini untuk menyalin ke sesi LAIN (dibuat lewat 'Tambah Jadwal').", parent=self)
         win = tk.Toplevel(self)
         win.title("Salin ke semua jadwal")
         win.transient(self)
