@@ -1088,6 +1088,7 @@ def new_session():
         "nonstop": False, "privacy": "public", "last_run": "", "daily": False,
         "copies": 1, "tr_on": False, "tr_src": "id", "tr_langs": [], "tr_title": "", "tr_desc": "",
         "hours_max": 0, "minutes_max": 0, "end_early": 0, "end_early_min": 0,
+        "min_ev": 0, "max_ev": 0, "shift": 0, "per_hour": 1, "jitter": 0,   # acak jadwal per sesi
     }
 
 
@@ -1470,6 +1471,25 @@ def gen_daily_times(d):
     if n < len(cand):
         cand = sorted(random.sample(cand, n))
     return [f"{t // 60:02d}:{t % 60:02d}" for t in cand]
+
+
+def sess_randomized(s):
+    """True bila sesi memakai pengaturan acak jadwal (event/hari, geser, event per jam dasar, acak menit)."""
+    return bool(to_int(s.get("min_ev"), 0) or to_int(s.get("max_ev"), 0) or to_int(s.get("jitter"), 0)
+                or to_int(s.get("per_hour"), 1) > 1)
+
+
+def gen_session_times(s):
+    """Jadwal 1 hari untuk sesi: jam mulai = jam dasar, lalu diacak seperti Mode Acak Harian.
+    Max event 0 & Min 0 = tidak dibatasi (semua jam tayang)."""
+    base = parse_times(s.get("start"))[0]
+    lo, hi = max(0, to_int(s.get("min_ev"), 0)), max(0, to_int(s.get("max_ev"), 0))
+    if lo == 0 and hi == 0:
+        lo = hi = 9999
+    d = {"hours": "\n".join(base), "per_hour": max(1, to_int(s.get("per_hour"), 1)),
+         "shift": to_int(s.get("shift"), 0), "jitter": to_int(s.get("jitter"), 0),
+         "min_ev": lo, "max_ev": hi}
+    return gen_daily_times(d)
 
 
 def set_app_id():
@@ -3652,12 +3672,13 @@ class SessionDialog(tk.Toplevel):
         self.v["hours"] = tk.IntVar(value=int(d["hours"]))
         self.v["minutes"] = tk.IntVar(value=int(d["minutes"]))
         self.v["nonstop"] = tk.BooleanVar(value=bool(d["nonstop"]))
-        self.v["daily"] = tk.BooleanVar(value=bool(d.get("daily")))
         self.v["copies"] = tk.IntVar(value=max(1, to_int(d.get("copies"), 1)))
         self.v["hours_max"] = tk.IntVar(value=max(0, to_int(d.get("hours_max"), 0)))
         self.v["minutes_max"] = tk.IntVar(value=max(0, to_int(d.get("minutes_max"), 0)))
         self.v["end_early"] = tk.IntVar(value=max(0, to_int(d.get("end_early"), 0)))
         self.v["end_early_min"] = tk.IntVar(value=max(0, to_int(d.get("end_early_min"), 0)))
+        for k, dv in (("min_ev", 0), ("max_ev", 0), ("shift", 0), ("per_hour", 1), ("jitter", 0)):
+            self.v[k] = tk.IntVar(value=max(0, to_int(d.get(k), dv)))
 
         # ---------- komponen tampilan: kartu bagian + label + petunjuk
         row = [0]
@@ -3839,36 +3860,28 @@ class SessionDialog(tk.Toplevel):
             "Format 24 jam HH:MM, contoh:\n16:21\n17:21\n24:11 (= 00:11)\n"
             "Judul, deskripsi, video & thumbnail sesi ini dipakai di SEMUA jam itu "
             "(judul & video diacak tiap live).")).pack(side="left", anchor="n", padx=(16, 0))
-        ttk.Checkbutton(b, variable=self.v["daily"],
-                        text="Ikut Mode Acak Harian (Hari & Jam mulai diabaikan, waktu diacak otomatis)"
-                        ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        hint(b, 3, "Centang bila sesi ini dipakai Mode Acak Harian (diatur di Pengaturan Channel).", col=0, span=4)
         self.summary = tk.Label(b, anchor="w", justify="left", wraplength=760, padx=12, pady=8, font=F(9),
                                 fg=P["warn"], bg=blend(P["bg"], P["warn"], 0.12))
         self.summary.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(8, 0))
 
         def upd_summary(*_):
             try:
-                if self.v["daily"].get():
-                    txt = ("\u2139  Mode Acak Harian aktif: hari & jam di atas diabaikan, waktu diacak otomatis. "
-                           "Event YouTube dibuat saat jam acak itu tiba.")
+                times, bad = parse_times(self.times_box.get("1.0", "end-1c"))
+                days = [k for k, v in self.dayvars.items() if v.get()]
+                if not days:
+                    txt = "\u2139  Belum ada hari dipilih - sesi tidak akan tayang."
+                elif not times:
+                    txt = "\u2139  Isi minimal 1 jam mulai (format HH:MM)."
                 else:
-                    times, bad = parse_times(self.times_box.get("1.0", "end-1c"))
-                    days = [k for k, v in self.dayvars.items() if v.get()]
-                    if not days:
-                        txt = "\u2139  Belum ada hari dipilih - sesi tidak akan tayang."
-                    elif not times:
-                        txt = "\u2139  Isi minimal 1 jam mulai (format HH:MM)."
-                    else:
-                        dn = "setiap hari" if len(days) == 7 else ", ".join(_DAY_ID.get(x[:3], x[:3]) for x in days)
-                        txt = (f"\u2139  Tayang {dn} pukul {', '.join(times)}. Event YouTube baru dibuat saat jam itu "
-                               "tiba; sebelum itu belum ada event di channel.")
+                    dn = "setiap hari" if len(days) == 7 else ", ".join(_DAY_ID.get(x[:3], x[:3]) for x in days)
+                    txt = (f"\u2139  Tayang {dn} pukul {', '.join(times)}. Event YouTube baru dibuat saat jam itu "
+                           "tiba; sebelum itu belum ada event di channel. Pengaturan acak jadwal ada di bagian "
+                           "'Durasi & Live Serentak'.")
                 self.summary.config(text=txt)
             except tk.TclError:
                 pass
         for var in self.dayvars.values():
             var.trace_add("write", upd_summary)
-        self.v["daily"].trace_add("write", upd_summary)
         self.times_box.bind("<KeyRelease>", upd_summary, add="+")
         upd_summary()
 
@@ -3910,8 +3923,36 @@ class SessionDialog(tk.Toplevel):
         ttk.Label(cf, text="live").pack(side="left", padx=(4, 0))
         hint(b, 5, "Dinyalakan bersamaan pada jam mulai, tiap live memakai 1 stream key berbeda "
                    "(atur key di Pengaturan Channel).")
+        lab(b, 6, "Event per hari", "minimum - maksimum")
+        evf = ttk.Frame(b)
+        evf.grid(row=6, column=1, columnspan=3, sticky="w", pady=5)
+        ttk.Label(evf, text="Min").pack(side="left", padx=(0, 4))
+        ttk.Spinbox(evf, from_=0, to=200, textvariable=self.v["min_ev"], width=5).pack(side="left")
+        ttk.Label(evf, text="Maks").pack(side="left", padx=(16, 4))
+        ttk.Spinbox(evf, from_=0, to=200, textvariable=self.v["max_ev"], width=5).pack(side="left")
+        ttk.Label(evf, text="event").pack(side="left", padx=(4, 0))
+        hint(b, 7, "Jam mulai di atas dipakai sebagai jam dasar. Tiap hari jumlah live diacak antara Min dan Maks "
+                   "(contoh 12 jam dasar, Min 8 Maks 10 -> hari ini 8, besok 10, dst). Min & Maks 0 = semua jam tayang.")
+        lab(b, 8, "Geser antar live", "jeda tiap event")
+        shf = ttk.Frame(b)
+        shf.grid(row=8, column=1, columnspan=3, sticky="w", pady=5)
+        ttk.Spinbox(shf, from_=0, to=120, textvariable=self.v["shift"], width=5).pack(side="left")
+        ttk.Label(shf, text="menit").pack(side="left", padx=(4, 0))
+        hint(b, 9, "Dipakai bila Event per jam dasar lebih dari 1. Contoh: 5 -> 01:01, 01:06, 01:11.")
+        lab(b, 10, "Event per jam dasar", "live tiap jam mulai")
+        phf = ttk.Frame(b)
+        phf.grid(row=10, column=1, columnspan=3, sticky="w", pady=5)
+        ttk.Spinbox(phf, from_=1, to=20, textvariable=self.v["per_hour"], width=5).pack(side="left")
+        ttk.Label(phf, text="event").pack(side="left", padx=(4, 0))
+        hint(b, 11, "Contoh: jam 01:01 + 2 event + geser 5 -> 01:01 & 01:06.")
+        lab(b, 12, "Acak menit dalam jam", "+/- menit")
+        jtf = ttk.Frame(b)
+        jtf.grid(row=12, column=1, columnspan=3, sticky="w", pady=5)
+        ttk.Spinbox(jtf, from_=0, to=59, textvariable=self.v["jitter"], width=5).pack(side="left")
+        ttk.Label(jtf, text="menit").pack(side="left", padx=(4, 0))
+        hint(b, 13, "0 = tepat. Contoh: 10:00 + acak 15 -> 09:45 s/d 10:15.")
         cpf = ttk.Frame(b)
-        cpf.grid(row=6, column=0, columnspan=4, sticky="w", pady=(10, 0))
+        cpf.grid(row=14, column=0, columnspan=4, sticky="w", pady=(10, 0))
         ttk.Button(cpf, text="Salin ke semua jadwal", command=self.copy_to_all).pack(side="left")
         ttk.Label(cpf, foreground=MUTED, text="  menyalin pengaturan sesi ini ke semua sesi lain di channel yang sama; "
                   "Hari & Jam mulai TIDAK diubah").pack(side="left")
@@ -3922,7 +3963,8 @@ class SessionDialog(tk.Toplevel):
         fit_dialog(self, min_w=1020, scroll=sc, footer=foot)
         self.wait_window()
 
-    DUR_KEYS = ("hours", "minutes", "hours_max", "minutes_max", "nonstop", "end_early_min", "end_early", "copies")
+    DUR_KEYS = ("hours", "minutes", "hours_max", "minutes_max", "nonstop", "end_early_min", "end_early", "copies",
+                "min_ev", "max_ev", "shift", "per_hour", "jitter")
     OTHER_KEYS = ("category", "tags", "privacy")
     CONTENT_KEYS = ("title_mode", "title_src", "desc", "video_mode", "video_src", "thumb_mode", "thumb_src",
                     "tr_on", "tr_src", "tr_langs", "tr_title", "tr_desc")
@@ -3943,7 +3985,7 @@ class SessionDialog(tk.Toplevel):
         ttk.Label(win, wraplength=460, justify="left", text=(
             f"Salin ke {len(targets)} sesi lain di channel ini. Hari & Jam mulai tiap sesi TIDAK diubah.\n"
             "Pilih yang mau disalin:")).pack(anchor="w", padx=16, pady=(14, 6))
-        ttk.Checkbutton(win, variable=c_dur, text="Durasi Min/Maks, End stream Min/Maks, Nonstop, Live serentak"
+        ttk.Checkbutton(win, variable=c_dur, text="Durasi, End stream, Nonstop, Live serentak, Event per hari & acak jadwal"
                         ).pack(anchor="w", padx=24, pady=2)
         ttk.Checkbutton(win, variable=c_oth, text="Kategori, Tags, Privasi").pack(anchor="w", padx=24, pady=2)
         ttk.Checkbutton(win, variable=c_con, text="Judul, Deskripsi, Video, Thumbnail, Translate"
@@ -3962,6 +4004,9 @@ class SessionDialog(tk.Toplevel):
                 snap[k] = max(0, to_int(self.v[k].get(), 0))
             snap["end_early_min"] = min(snap["end_early_min"], snap["end_early"])
             snap["copies"] = max(1, min(50, to_int(self.v["copies"].get(), 1)))
+            for k in ("min_ev", "max_ev", "shift", "jitter"):
+                snap[k] = max(0, to_int(self.v[k].get(), 0))
+            snap["per_hour"] = max(1, to_int(self.v["per_hour"].get(), 1))
             for x in targets:
                 for k in keys:
                     if k in snap:
@@ -4024,7 +4069,12 @@ class SessionDialog(tk.Toplevel):
         for k in ("hours_max", "minutes_max", "end_early", "end_early_min"):
             d[k] = max(0, to_int(self.v[k].get(), 0))
         d["end_early_min"] = min(d["end_early_min"], d["end_early"])   # Min tidak boleh > Maks
-        d["daily"] = bool(self.v["daily"].get())
+        for k in ("min_ev", "max_ev", "shift", "jitter"):
+            d[k] = max(0, to_int(self.v[k].get(), 0))
+        d["per_hour"] = max(1, to_int(self.v["per_hour"].get(), 1))
+        if d["max_ev"] and d["max_ev"] < d["min_ev"]:
+            d["max_ev"] = d["min_ev"]
+        d["daily"] = False      # centang 'Ikut Mode Acak Harian' sudah dihapus dari dialog
         d["copies"] = max(1, min(50, to_int(self.v["copies"].get(), 1)))
         times, bad = parse_times(self.times_box.get("1.0", "end-1c"))
         if bad or not times:
@@ -5120,6 +5170,8 @@ class App(tk.Tk):
             self.acc_var.set(self.acc_map.get(self.acc_disp.get(), "")), self.update_acc_info()))
         self.refresh_accounts()
 
+        self._cap(side, "JADWAL")
+        self._nav(side, "\uff0b", "Tambah Jadwal...", self.add)
         self._cap(side, "AKUN")
         self._nav(side, "\uff0b", "Tambah Akun...", self.add_account)
         self._nav(side, "\u270e", "Ubah Nama...", self.rename_account)
@@ -5745,7 +5797,7 @@ class App(tk.Tk):
                     continue
                 if max(1, to_int(s.get("copies"), 1)) > 1:
                     continue         # live serentak: tiap live dijatah saat mulai
-                times = parse_times(s["start"])[0]
+                times = self.session_times(s)
                 p = sp.get(s["id"])
                 if not p or p.get("date") != today:
                     p = sp[s["id"]] = {"date": today, "slots": {}}
@@ -5901,7 +5953,7 @@ class App(tk.Tk):
             dur = dur_label(v)
             vid = ("GDrive acak" if v["video_mode"] == "GDriveFolder" else "GDrive") if v["video_mode"].startswith("GDrive") else (os.path.basename(v["video_src"]) or "-")
             copies = max(1, to_int(v.get("copies"), 1))
-            times = [] if s.get("daily") else parse_times(s["start"])[0]
+            times = [] if s.get("daily") else self.session_times(s)
             if not times:
                 days, tm = ("Acak harian", "acak") if s.get("daily") else ("-", s["start"])
                 title = (v["title_src"].splitlines() or [""])[0] if v["title_mode"] == "Manual" else "(file) " + os.path.basename(v["title_src"])
@@ -6317,7 +6369,12 @@ class App(tk.Tk):
             if s.get("api") != acc or s.get("daily"):
                 continue
             times = parse_times(s["start"])[0]
+            rnd = sess_randomized(s)
+            if rnd:
+                times = self.session_times(s)      # hari ini saja; hari lain belum diacak
             for d in range(0, 8):
+                if rnd and d > 0:
+                    break
                 day = now + dt.timedelta(days=d)
                 if DAYS[day.weekday()] not in s["days"]:
                     continue
@@ -6512,6 +6569,24 @@ class App(tk.Tk):
                 log(f"Scheduler error: {e}")
             time.sleep(5)
 
+    def session_times(self, s):
+        """Jam tayang HARI INI untuk sesi s: jam mulai apa adanya, atau hasil acak (disimpan sehari penuh)."""
+        base = parse_times(s["start"])[0]
+        if not sess_randomized(s):
+            return base
+        with self.plan_lock:
+            today = dt.datetime.now().strftime("%Y-%m-%d")
+            sig = [s["start"], to_int(s.get("min_ev"), 0), to_int(s.get("max_ev"), 0), to_int(s.get("shift"), 0),
+                   to_int(s.get("per_hour"), 1), to_int(s.get("jitter"), 0)]
+            sp = self.conf.setdefault("sess_plan", {})
+            p = sp.get(s["id"])
+            if not p or p.get("date") != today or p.get("sig") != sig:
+                times = gen_session_times(s)
+                sp[s["id"]] = p = {"date": today, "sig": sig, "times": times}
+                self.save_conf()
+                log(f"Jadwal acak hari ini: {len(times)} event -> " + (", ".join(times) or "(kosong)"), s["id"])
+            return list(p["times"])
+
     def ensure_round_plan(self, acc, now):
         """Putaran live per hari: dari semua jadwal channel hari ini, pilih acak N (Min..Maks) yang tayang.
         Hasil disimpan di conf['round_plan'][acc] = {date, n, total, skip: ['sid@HH:MM', ...]}."""
@@ -6527,7 +6602,7 @@ class App(tk.Tk):
         for s in self.sessions:
             if s.get("api") != acc or s.get("daily") or DAYS[now.weekday()] not in s["days"]:
                 continue
-            for t in parse_times(s["start"])[0]:
+            for t in self.session_times(s):
                 slots.append(f"{s['id']}@{t}")
                 if f"{today} {t}" in s.get("fired", []):
                     forced.append(f"{s['id']}@{t}")      # sudah jalan -> terhitung 1 putaran
@@ -6564,7 +6639,7 @@ class App(tk.Tk):
                 continue  # waktunya diatur Mode Acak Harian
             if not self.auto_on(s.get("api")):
                 continue  # Auto Live channel ini sedang OFF
-            if DAYS[now.weekday()] not in s["days"] or hhmm not in parse_times(s["start"])[0]:
+            if DAYS[now.weekday()] not in s["days"] or hhmm not in self.session_times(s):
                 continue
             key = f"{today} {hhmm}"
             fired = [k for k in s.get("fired", []) if k.startswith(today)]
