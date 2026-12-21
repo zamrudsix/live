@@ -6405,7 +6405,7 @@ class App(tk.Tk):
 
     def arm_targets(self):
         """Channel yang dituju tombol Aktifkan Jadwal: channel baris terpilih; kalau tak ada, channel
-        yang difilter; kalau tak ada juga, channel aktif di sidebar."""
+        yang difilter; kalau tak ada juga (Semua channel), SEMUA channel."""
         accs = []
         for iid in self.tree.selection():
             a = self.row_account(iid)
@@ -6421,8 +6421,7 @@ class App(tk.Tk):
                 a = s.get("api") if s else None
             if a:
                 return [a]
-        a = self.acc_var.get()
-        return [a] if a else []
+        return list(self.conf["accounts"])      # filter 'Semua channel' & tanpa baris terpilih -> SEMUA channel
 
     def upcoming_times(self, acc, limit=8):
         """Jam live otomatis berikutnya untuk channel `acc` (jadwal mingguan + rencana acak harian hari ini)."""
