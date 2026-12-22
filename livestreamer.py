@@ -1,7 +1,16 @@
 ﻿#!/usr/bin/env python3
 """
-LiveStreamer 1.0.20 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.21 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 1.0.21:
+- LIVE VERTIKAL (di bawah Media pada dialog Sesi Stream): video di-encode ke 9:16 (720x1280 atau 1080x1920,
+  h264 + aac, keyframe 2 detik) sebelum dikirim ke YouTube. Tampilan: Pas + latar blur / Penuh (potong
+  kiri-kanan) / Pas + bar hitam. Live Abadi yang videonya ikut sesi ikut setelan vertikal sesi itu.
+  Mati = tetap -c copy (tanpa encode) seperti sebelumnya.
+- Video Drive yang TERPILIH ditulis jelas di log lengkap dengan link file + link folder sumbernya, dan dicatat
+  ke drive_pilihan.csv (waktu, channel, sesi, nama file, ukuran, link) di folder aplikasi. Klik kanan baris >
+  'Salin link video Drive' / 'Buka video di Drive'.
 
 Baru di 1.0.20:
 - Saklar dipisah: centang sidebar (LIVE ABADI PER CHANNEL) HANYA untuk Live Abadi; tombol 'Aktifkan Jadwal'
@@ -546,7 +555,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.20"
+APP_NAME = "LiveStreamer 1.0.21"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -602,6 +611,46 @@ CATEGORIES = {
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".flv", ".ts")
 IMG_EXT = (".png", ".jpg", ".jpeg")
 MEDIA_MODES = ["File", "RandomFromFolder", "GDriveFile", "GDriveFolder"]
+VERT_RES = ["720x1280", "1080x1920"]
+VERT_MODES = {"blur": "Pas + latar blur", "fill": "Penuh (potong kiri-kanan)", "pad": "Pas + bar hitam"}
+VERT_KBPS = {"720x1280": 3000, "1080x1920": 4500}   # bitrate bawaan per resolusi
+VERT_KEYS = ("vert_on", "vert_res", "vert_mode", "vert_kbps")
+
+
+def vert_on(s):
+    return bool(s.get("vert_on"))
+
+
+def vert_filter(res, mode):
+    """Filter ffmpeg: video apa pun -> kanvas vertikal 9:16 (res = 'LEBARxTINGGI')."""
+    w, h = (int(x) for x in res.split("x"))
+    if mode == "fill":
+        core = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+    elif mode == "pad":
+        core = f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
+    else:   # blur: latar = video yang sama diperbesar lalu diburamkan (dihitung kecil supaya ringan)
+        sw, sh = w // 10, h // 10
+        core = (f"split[a][b];[a]scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={sw}:{sh},"
+                f"boxblur=3:1,scale={w}:{h}:flags=bilinear[bg];"
+                f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];"
+                f"[bg][fg]overlay=(W-w)/2:(H-h)/2")
+    return core + ",setsar=1,fps=30,format=yuv420p"
+
+
+def vert_args(s):
+    """Argumen ffmpeg output untuk live vertikal (encode ulang h264 + aac, keyframe tiap 2 detik)."""
+    res = s.get("vert_res") if s.get("vert_res") in VERT_RES else VERT_RES[0]
+    mode = s.get("vert_mode") if s.get("vert_mode") in VERT_MODES else "blur"
+    k = max(1000, min(12000, to_int(s.get("vert_kbps"), VERT_KBPS[res])))
+    return ["-vf", vert_filter(res, mode), "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high",
+            "-b:v", f"{k}k", "-maxrate", f"{k}k", "-bufsize", f"{2 * k}k",
+            "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
+            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2"]
+
+
+def vert_label(s):
+    res = s.get("vert_res") if s.get("vert_res") in VERT_RES else VERT_RES[0]
+    return f"{res} 9:16, {VERT_MODES.get(s.get('vert_mode'), VERT_MODES['blur'])}, {s.get('vert_kbps') or VERT_KBPS[res]} kbps"
 FOLLOW = "(ikut sesi)"   # pilihan 'ikuti sesi' di tab Konten Live (Mode Acak Harian)
 LANGS = [
     ("Afrikaans", "af"), ("Albanian", "sq"), ("Amharic", "am"), ("Arabic", "ar"), ("Armenian", "hy"),
@@ -1096,6 +1145,7 @@ def new_session():
         "copies": 1, "tr_on": False, "tr_src": "id", "tr_langs": [], "tr_title": "", "tr_desc": "",
         "hours_max": 0, "minutes_max": 0, "end_early": 0, "end_early_min": 0,
         "min_ev": 0, "max_ev": 0, "shift": 0, "per_hour": 1, "jitter": 0,   # acak jadwal per sesi
+        "vert_on": False, "vert_res": "720x1280", "vert_mode": "blur", "vert_kbps": 3000,   # live vertikal 9:16
     }
 
 
@@ -2517,11 +2567,51 @@ def _pick_available(cands, sid):
     return None
 
 
+def drive_file_link(fid):
+    return f"https://drive.google.com/file/d/{fid}/view"
+
+
+def drive_folder_link(fid):
+    return f"https://drive.google.com/drive/folders/{fid}"
+
+
+MEDIA_INFO = {}                 # rid live -> {"video": {...}, "thumb": {...}} file Drive yang dipakai
+PICK_FILE = os.path.join(BASE_DIR, "drive_pilihan.csv")
+_PICK_LOCK = threading.Lock()
+
+
+def note_drive_pick(sid, exts, fid, name, size, folder_id=None):
+    """Catat file Drive yang TERPILIH: log dengan link jelas + riwayat di drive_pilihan.csv (untuk dianalisa)."""
+    if sid == "preview":
+        return
+    kind = "thumb" if exts == IMG_EXT else "video"
+    info = {"id": fid, "name": name, "size": size or 0, "link": drive_file_link(fid),
+            "folder": drive_folder_link(folder_id) if folder_id else ""}
+    MEDIA_INFO.setdefault(sid, {})[kind] = info
+    log(f"Drive: {kind.upper()} TERPILIH -> {name} ({(size or 0) / 1048576:.0f} MB) | link file: {info['link']}"
+        + (f" | dari folder: {info['folder']}" if info["folder"] else ""), sid)
+    try:
+        import csv
+        r = RUNNING.get(sid)
+        chan = (r.s.get("channel") if r is not None else "") or ""
+        with _PICK_LOCK:
+            new = not os.path.exists(PICK_FILE)
+            with open(PICK_FILE, "a", newline="", encoding="utf-8-sig") as fh:
+                w = csv.writer(fh)
+                if new:
+                    w.writerow(["waktu", "channel", "sesi", "jenis", "nama_file", "ukuran_mb", "link_file", "link_folder"])
+                w.writerow([dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), chan, sid, kind, name,
+                            f"{(size or 0) / 1048576:.1f}", info["link"], info["folder"]])
+    except Exception as ex:
+        log(f"Riwayat Drive gagal ditulis: {ex}", sid)
+
+
 def _public_fetch(mode, src, exts, sid, direct, secret=None, pick_id=None):
     import requests
     fid = drive_id(src)
     if not fid:
         raise RuntimeError("Link / ID Google Drive tidak valid")
+    folder_id = fid if mode == "GDriveFolder" else None
     info = None
     if mode == "GDriveFolder":
         files = [f for f in _pub_list(fid) if f[1].lower().endswith(exts)]
@@ -2546,6 +2636,7 @@ def _public_fetch(mode, src, exts, sid, direct, secret=None, pick_id=None):
     if info is None:
         info = _pub_info_retry(fid, direct, sid)
     name, size = info["name"], info["size"]
+    note_drive_pick(sid, exts, fid, name, size, folder_id)
     safe = re.sub(r'[\\/:*?"<>|]', "_", name)
     if direct:
         if not size:
@@ -2607,6 +2698,7 @@ def drive_fetch(secret, mode, src, exts, sid, direct=False, pick=None):
         f = drv.files().get(fileId=fid, fields=fields, supportsAllDrives=True).execute()
 
     size = int(f.get("size") or 0)
+    note_drive_pick(sid, exts, f["id"], f["name"], size, fid if mode == "GDriveFolder" else None)
     safe = re.sub(r'[\\/:*?"<>|]', "_", f["name"])
     if direct:
         if not size:
@@ -3151,7 +3243,9 @@ class Runner:
             log(f"Judul: {title}", sid)
             log(f"Video: {urllib.parse.unquote(os.path.basename(video))}", sid)
             codecs = probe_codecs(video)
-            if codecs:
+            if vert_on(s):
+                log(f"LIVE VERTIKAL aktif: video di-encode ulang -> {vert_label(s)}", sid)
+            if codecs and not vert_on(s):
                 if codecs.get("video") != "h264":
                     log(f"PERINGATAN: codec video {codecs.get('video')} (YouTube butuh h264 untuk mode tanpa encode)", sid)
                 if codecs.get("audio") != "aac":
@@ -3249,12 +3343,16 @@ class Runner:
                 cmd += ["-i", video]
                 if total is not None:
                     cmd += ["-t", str(max(10, int(total - (time.time() - t_live))))]
-                cmd += ["-c", "copy", "-f", "flv", url]
+                if vert_on(s):
+                    cmd += vert_args(s) + ["-f", "flv", url]
+                else:
+                    cmd += ["-c", "copy", "-f", "flv", url]
                 t_run = time.time()
                 self.proc = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                              text=True, creationflags=flags)
                 if first:
-                    log("ffmpeg jalan, stream dikirim ke YouTube (video asli, tanpa encode)", sid)
+                    log("ffmpeg jalan, stream dikirim ke YouTube ("
+                        + (f"VERTIKAL {vert_label(s)}" if vert_on(s) else "video asli, tanpa encode") + ")", sid)
                     ui_q.put((sid, "LIVE", None))
                     if tr_active(s):
                         self.tr_args = (title, desc, tags, CATEGORIES.get(s["category"], "1"))
@@ -3691,6 +3789,10 @@ class SessionDialog(tk.Toplevel):
         self.v["end_early_min"] = tk.IntVar(value=max(0, to_int(d.get("end_early_min"), 0)))
         for k, dv in (("min_ev", 0), ("max_ev", 0), ("shift", 0), ("per_hour", 1), ("jitter", 0)):
             self.v[k] = tk.IntVar(value=max(0, to_int(d.get(k), dv)))
+        self.v["vert_on"] = tk.BooleanVar(value=bool(d.get("vert_on")))
+        self.v["vert_res"] = tk.StringVar(value=d.get("vert_res") if d.get("vert_res") in VERT_RES else VERT_RES[0])
+        self.v["vert_kbps"] = tk.IntVar(value=max(1000, to_int(d.get("vert_kbps"), VERT_KBPS[self.v["vert_res"].get()])))
+        self.vert_mode_lbl = tk.StringVar(value=VERT_MODES.get(d.get("vert_mode"), VERT_MODES["blur"]))
 
         # ---------- komponen tampilan: kartu bagian + label + petunjuk
         row = [0]
@@ -3847,9 +3949,45 @@ class SessionDialog(tk.Toplevel):
         source_row(1, "Thumbnail", "gambar sampul (maks 2 MB)", "thumb_mode", "thumb_src", "img")
         hint(b, 2, "File = satu file  \u00b7  Folder = dipilih acak tiap live  \u00b7  GDriveFile / GDriveFolder = "
                    "tempel link atau ID Google Drive. Video sebaiknya h264 + aac.", col=1, span=3)
+        # --- Live Vertikal: video di-encode ke 9:16 sebelum dikirim ke YouTube
+        lab(b, 3, "Live Vertikal", "encode ke 9:16")
+        vf = ttk.Frame(b)
+        vf.grid(row=3, column=1, columnspan=3, sticky="w", pady=5)
+        ttk.Checkbutton(vf, text="Aktifkan - video di atas di-encode jadi vertikal (9:16)",
+                        variable=self.v["vert_on"]).pack(side="left")
+        vo = ttk.Frame(b)
+        vo.grid(row=4, column=1, columnspan=3, sticky="w", pady=(0, 5))
+        ttk.Label(vo, text="Resolusi").pack(side="left", padx=(0, 4))
+        cb_res = ttk.Combobox(vo, textvariable=self.v["vert_res"], values=VERT_RES, state="readonly", width=10)
+        cb_res.pack(side="left", padx=(0, 12))
+        ttk.Label(vo, text="Tampilan").pack(side="left", padx=(0, 4))
+        cb_mode = ttk.Combobox(vo, textvariable=self.vert_mode_lbl, values=list(VERT_MODES.values()),
+                               state="readonly", width=24)
+        cb_mode.pack(side="left", padx=(0, 12))
+        ttk.Label(vo, text="Bitrate").pack(side="left", padx=(0, 4))
+        sp_kb = ttk.Spinbox(vo, from_=1000, to=12000, increment=500, textvariable=self.v["vert_kbps"], width=6)
+        sp_kb.pack(side="left")
+        ttk.Label(vo, text="kbps").pack(side="left", padx=(2, 0))
+
+        def vert_upd(*_):
+            st = "readonly" if self.v["vert_on"].get() else "disabled"
+            cb_res.config(state=st)
+            cb_mode.config(state=st)
+            sp_kb.config(state="normal" if self.v["vert_on"].get() else "disabled")
+
+        def vert_res_changed(*_):
+            if to_int(self.v["vert_kbps"].get(), 0) in VERT_KBPS.values():    # masih bawaan -> ikut resolusi
+                self.v["vert_kbps"].set(VERT_KBPS.get(self.v["vert_res"].get(), 3000))
+        self.v["vert_on"].trace_add("write", vert_upd)
+        self.v["vert_res"].trace_add("write", vert_res_changed)
+        vert_upd()
+        hint(b, 5, "Pas + latar blur = video utuh di tengah, latar buram dari video yang sama  \u00b7  Penuh = mengisi "
+                   "layar, sisi kiri-kanan terpotong  \u00b7  Pas + bar hitam = utuh dengan pita hitam. "
+                   "Encode memakai CPU (720x1280 lebih ringan dari 1080x1920); tiap live serentak = 1 encode.",
+             col=1, span=3)
         self.tp = ThumbPreview(b, lambda: (self.v["api"].get(), self.v["thumb_mode"].get(),
                                            self.v["thumb_src"].get().strip()))
-        self.tp.grid(row=0, column=4, rowspan=4, sticky="n", padx=(16, 0), pady=3)
+        self.tp.grid(row=0, column=4, rowspan=6, sticky="n", padx=(16, 0), pady=3)
         self.v["thumb_src"].trace_add("write", lambda *_: self.after(500, self.tp.auto))
         self.after(300, self.tp.auto)
 
@@ -3992,7 +4130,7 @@ class SessionDialog(tk.Toplevel):
                 "min_ev", "max_ev", "shift", "per_hour", "jitter")
     OTHER_KEYS = ("category", "tags", "privacy")
     CONTENT_KEYS = ("title_mode", "title_src", "desc", "video_mode", "video_src", "thumb_mode", "thumb_src",
-                    "tr_on", "tr_src", "tr_langs", "tr_title", "tr_desc")
+                    "tr_on", "tr_src", "tr_langs", "tr_title", "tr_desc") + VERT_KEYS
 
     def copy_to_all(self):
         """Salin pengaturan sesi ini ke semua sesi lain di channel yang sama. Hari & jam mulai tidak disentuh."""
@@ -4061,6 +4199,10 @@ class SessionDialog(tk.Toplevel):
         d["title_src"] = self.title_box.get("1.0", "end-1c").strip()
         d["title_mode"] = "Manual"
         d.update(self.tr.get())
+        d["vert_on"] = bool(self.v["vert_on"].get())
+        d["vert_res"] = self.v["vert_res"].get() if self.v["vert_res"].get() in VERT_RES else VERT_RES[0]
+        d["vert_mode"] = next((k for k, v in VERT_MODES.items() if v == self.vert_mode_lbl.get()), "blur")
+        d["vert_kbps"] = max(1000, min(12000, to_int(self.v["vert_kbps"].get(), VERT_KBPS[d["vert_res"]])))
         return d
 
     def preview(self, which):
@@ -6315,6 +6457,9 @@ class App(tk.Tk):
         m.add_command(label="Live Sekarang (langsung tayang)...", state=st, command=self.live_now)
         m.add_command(label="Stop Live", state=st, command=self.stop)
         m.add_separator()
+        m.add_command(label="Salin link video Drive", state=st, command=self.copy_video_link)
+        m.add_command(label="Buka video di Drive (browser)", state=st, command=lambda: self.copy_video_link(True))
+        m.add_separator()
         m.add_command(label="Pilih Semua (Ctrl+A)", command=self.select_all)
         try:
             m.tk_popup(e.x_root, e.y_root)
@@ -6483,6 +6628,68 @@ class App(tk.Tk):
             messagebox.showinfo("Jadwal aktif", "\n\n".join(report) +
                                 "\n\nTidak ada live yang dimulai sekarang. Live mulai otomatis di jam-jam di atas "
                                 "selama aplikasi tetap terbuka.", parent=self)
+
+    def video_links(self):
+        """[(keterangan, link)] file video Drive untuk baris terpilih: yang SEDANG/PERNAH dipakai live, atau
+        jatah rencana hari ini, atau sumber (folder/file) yang diisi di pengaturan."""
+        sel = self.tree.selection()
+        if not sel:
+            return []
+        iid = sel[0]
+        if iid in self.aid_map:
+            sid, tag, s = iid, None, None
+        elif self.daily_map.get(iid):
+            acc, t = self.daily_map[iid]
+            sid, tag, s = "DL-" + chan_aid(acc), (slot_tag(t) if t else None), None
+        else:
+            sid, _, t = iid.partition("@")
+            tag = slot_tag(t) if t else None
+            s = next((x for x in self.sessions if x["id"] == sid), None)
+        got = [k for k in MEDIA_INFO if (k == sid or k.startswith(sid + ":"))
+               and (not tag or k.partition(":")[2].startswith(tag)) and "video" in MEDIA_INFO[k]]
+        if got:
+            i = MEDIA_INFO[got[-1]]["video"]
+            out = [(f"File: {i['name']}", i["link"])]
+            if i.get("folder"):
+                out.append(("Folder sumber", i["folder"]))
+            return out
+        if s is not None and tag:
+            t = iid.partition("@")[2]
+            e = self.slot_entry(s, t) or {}
+            if e.get("video") and s.get("video_mode") == "GDriveFolder":
+                out = [(f"Jatah hari ini: {e.get('video_name', e['video'])}", drive_file_link(e["video"]))]
+                out.append(("Folder sumber", drive_folder_link(drive_id(s["video_src"]) or "")))
+                return out
+        src = s.get("video_src") if s else None
+        if s is None and iid in self.aid_map:
+            src = get_chan(self.aid_map[iid])["eternal"].get("video_src")
+        if src and drive_id(src):
+            fid = drive_id(src)
+            mode = (s or {}).get("video_mode", "GDriveFolder")
+            return [("Belum ada file terpilih - sumber video", drive_folder_link(fid) if "Folder" in mode else drive_file_link(fid))]
+        return []
+
+    def copy_video_link(self, open_browser=False):
+        links = self.video_links()
+        if not links:
+            return messagebox.showinfo("Link video", "Baris ini tidak memakai video dari Google Drive, atau belum ada "
+                                       "file yang terpilih. Link muncul setelah live mulai (juga ada di log dan "
+                                       "drive_pilihan.csv).", parent=self)
+        text = "\n".join(f"{a}\n{b}" for a, b in links)
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(links[0][1])
+        except Exception:
+            pass
+        log("Link video Drive: " + " | ".join(f"{a}: {b}" for a, b in links))
+        if open_browser:
+            try:
+                import webbrowser
+                webbrowser.open(links[0][1])
+            except Exception:
+                pass
+        else:
+            messagebox.showinfo("Link video Drive", text + "\n\n(link file sudah disalin ke clipboard)", parent=self)
 
     def live_now(self):
         """Live LANGSUNG sekarang untuk baris terpilih (bukan menunggu jadwal) - minta konfirmasi dulu."""
@@ -6786,6 +6993,10 @@ class App(tk.Tk):
                 s[kind + "_mode"], s[kind + "_src"] = ee[kind + "_mode"], ee[kind + "_src"]
             elif base:
                 s[kind + "_mode"], s[kind + "_src"] = base[kind + "_mode"], base[kind + "_src"]
+                if kind == "video":
+                    for k in VERT_KEYS:      # video ikut sesi -> setelan vertikal ikut sesi juga
+                        if k in base:
+                            s[k] = base[k]
         return s
 
     def tick_eternal(self, acc):
