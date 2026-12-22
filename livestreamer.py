@@ -1,16 +1,16 @@
 ﻿#!/usr/bin/env python3
 """
-LiveStreamer 1.0.21 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.22 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
 
+Baru di 1.0.22:
+- Video vertikal selalu diperbesar & dipotong (pilihan bingkai hitam / blur dihapus).
+
 Baru di 1.0.21:
-- LIVE VERTIKAL (di bawah Media pada dialog Sesi Stream): video di-encode ke 9:16 (720x1280 atau 1080x1920,
-  h264 + aac, keyframe 2 detik) sebelum dikirim ke YouTube. Tampilan: Pas + latar blur / Penuh (potong
-  kiri-kanan) / Pas + bar hitam. Live Abadi yang videonya ikut sesi ikut setelan vertikal sesi itu.
-  Mati = tetap -c copy (tanpa encode) seperti sebelumnya.
-- Video Drive yang TERPILIH ditulis jelas di log lengkap dengan link file + link folder sumbernya, dan dicatat
-  ke drive_pilihan.csv (waktu, channel, sesi, nama file, ukuran, link) di folder aplikasi. Klik kanan baris >
-  'Salin link video Drive' / 'Buka video di Drive'.
+- Extend otomatis: saat durasi habis, bila penonton >= batas, live diperpanjang N menit (maks 2 putaran);
+  bila penonton turun di bawah batas selama perpanjangan, live diakhiri.
+- Video vertikal 9:16 (master yang sudah vertikal dipakai apa adanya): di-encode sekali ke folder cache (vertikaldari<nama>.mp4), lalu live memakai file itu.
+- Edit satu baris jam hanya menampilkan & mengubah jam itu (klik kanan > 'Edit Semua Jam' untuk semuanya).
 
 Baru di 1.0.20:
 - Saklar dipisah: centang sidebar (LIVE ABADI PER CHANNEL) HANYA untuk Live Abadi; tombol 'Aktifkan Jadwal'
@@ -555,7 +555,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.21"
+APP_NAME = "LiveStreamer 1.0.22"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -611,46 +611,6 @@ CATEGORIES = {
 VIDEO_EXT = (".mp4", ".mkv", ".mov", ".flv", ".ts")
 IMG_EXT = (".png", ".jpg", ".jpeg")
 MEDIA_MODES = ["File", "RandomFromFolder", "GDriveFile", "GDriveFolder"]
-VERT_RES = ["720x1280", "1080x1920"]
-VERT_MODES = {"blur": "Pas + latar blur", "fill": "Penuh (potong kiri-kanan)", "pad": "Pas + bar hitam"}
-VERT_KBPS = {"720x1280": 3000, "1080x1920": 4500}   # bitrate bawaan per resolusi
-VERT_KEYS = ("vert_on", "vert_res", "vert_mode", "vert_kbps")
-
-
-def vert_on(s):
-    return bool(s.get("vert_on"))
-
-
-def vert_filter(res, mode):
-    """Filter ffmpeg: video apa pun -> kanvas vertikal 9:16 (res = 'LEBARxTINGGI')."""
-    w, h = (int(x) for x in res.split("x"))
-    if mode == "fill":
-        core = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
-    elif mode == "pad":
-        core = f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
-    else:   # blur: latar = video yang sama diperbesar lalu diburamkan (dihitung kecil supaya ringan)
-        sw, sh = w // 10, h // 10
-        core = (f"split[a][b];[a]scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={sw}:{sh},"
-                f"boxblur=3:1,scale={w}:{h}:flags=bilinear[bg];"
-                f"[b]scale={w}:{h}:force_original_aspect_ratio=decrease[fg];"
-                f"[bg][fg]overlay=(W-w)/2:(H-h)/2")
-    return core + ",setsar=1,fps=30,format=yuv420p"
-
-
-def vert_args(s):
-    """Argumen ffmpeg output untuk live vertikal (encode ulang h264 + aac, keyframe tiap 2 detik)."""
-    res = s.get("vert_res") if s.get("vert_res") in VERT_RES else VERT_RES[0]
-    mode = s.get("vert_mode") if s.get("vert_mode") in VERT_MODES else "blur"
-    k = max(1000, min(12000, to_int(s.get("vert_kbps"), VERT_KBPS[res])))
-    return ["-vf", vert_filter(res, mode), "-c:v", "libx264", "-preset", "veryfast", "-profile:v", "high",
-            "-b:v", f"{k}k", "-maxrate", f"{k}k", "-bufsize", f"{2 * k}k",
-            "-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
-            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2"]
-
-
-def vert_label(s):
-    res = s.get("vert_res") if s.get("vert_res") in VERT_RES else VERT_RES[0]
-    return f"{res} 9:16, {VERT_MODES.get(s.get('vert_mode'), VERT_MODES['blur'])}, {s.get('vert_kbps') or VERT_KBPS[res]} kbps"
 FOLLOW = "(ikut sesi)"   # pilihan 'ikuti sesi' di tab Konten Live (Mode Acak Harian)
 LANGS = [
     ("Afrikaans", "af"), ("Albanian", "sq"), ("Amharic", "am"), ("Arabic", "ar"), ("Armenian", "hy"),
@@ -793,6 +753,142 @@ def probe_codecs(video):
         return {s["codec_type"]: s["codec_name"] for s in json.loads(out)["streams"]}
     except Exception:
         return None
+
+
+# ----------------------------------------------------------------- video vertikal (encode sekali, simpan di cache)
+VERT_STYLES = [("", "Asli (tanpa encode)"), ("crop", "Vertikal 9:16 (diperbesar & dipotong, layar penuh)")]
+# video horizontal diperbesar sampai layar 9:16 penuh, sisi kiri-kanan dipotong
+VERT_FILTER = "[0:v:0]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1[v]"
+_VERT_LOCKS = {}                 # file sumber -> kunci, supaya 1 video tidak di-encode 2x bersamaan
+_VERT_GUARD = threading.Lock()
+
+
+def _probe_video(video):
+    """(lebar, tinggi, codec, durasi detik) video pertama; nol / '' bila ffprobe tidak ada."""
+    name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+    probe = _res_path(name)
+    if not os.path.exists(probe):
+        probe = shutil.which("ffprobe")
+    try:
+        out = subprocess.run(
+            [probe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height,codec_name:format=duration", "-of", "json", video],
+            capture_output=True, text=True, timeout=30,
+            creationflags=0x08000000 if os.name == "nt" else 0).stdout
+        j = json.loads(out)
+        st = j["streams"][0]
+        return st.get("width", 0), st.get("height", 0), st.get("codec_name", ""), float(j["format"].get("duration") or 0)
+    except Exception:
+        return 0, 0, "", 0.0
+
+
+def make_vertical(video, style, sid=None, stopped=None, background=False):
+    """Path video vertikal 1080x1920 untuk `video`. Bila belum ada di cache: encode dulu (sekali saja)."""
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg tidak ditemukan")
+    style = "crop"          # pilihan lama (bingkai hitam / blur) sekarang ikut potong penuh
+    is_url = video.startswith("http://")
+    ident = _CACHE_OF_URL.get(video, video) if is_url else os.path.abspath(video)
+    name = urllib.parse.unquote(os.path.basename(video))
+    in_cache = os.path.dirname(ident) == os.path.abspath(CACHE_DIR)
+    if in_cache and not is_url:
+        name = re.sub(r"^[A-Za-z0-9_-]{28,}?_", "", name)      # buang ID Drive di depan nama file cache
+    stem = "vertikaldari" + os.path.splitext(name)[0]
+    w, h, codec, dur = _probe_video(video)
+    if h > w > 0 and codec == "h264":
+        log("Video sudah vertikal, dipakai apa adanya (tanpa encode)", sid)
+        return video
+
+    with _VERT_GUARD:
+        lock = _VERT_LOCKS.setdefault((ident, style), threading.Lock())
+    while not lock.acquire(timeout=1):
+        if stopped and stopped():
+            raise RuntimeError("Dibatalkan")
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        size = mtime = None
+        if os.path.isfile(ident):
+            size = os.path.getsize(ident)
+            mtime = None if in_cache else int(os.path.getmtime(ident))   # mtime file cache berubah tiap dipakai
+        want = {"src": ident, "style": style, "size": size, "mtime": mtime}
+        tag = hashlib.md5(f"{ident}|{style}".encode("utf-8")).hexdigest()[:6]
+        out = None
+        for cand in (stem, f"{stem}_{tag}"):          # nama sama dari folder lain -> diberi akhiran
+            p = os.path.join(CACHE_DIR, cand + ".mp4")
+            try:
+                meta = json.load(open(p + ".json", encoding="utf-8"))
+            except Exception:
+                meta = None
+            if os.path.isfile(p) and meta and meta["src"] == ident and meta["style"] == style \
+                    and (size is None or meta.get("size") in (None, size)) \
+                    and (mtime is None or meta.get("mtime") in (None, mtime)):
+                os.utime(p, None)
+                return p
+            mine = not meta or meta.get("src") == ident      # hasil gaya lama boleh ditimpa
+            if not os.path.isfile(p) or (mine and p not in IN_USE):
+                out = p
+                break
+        if not out:
+            raise RuntimeError("File vertikal lama sedang dipakai live lain, coba lagi setelah live itu selesai")
+
+        prune_cache(size or 0)
+        part = out[:-4] + ".part.mp4"
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y",
+               "-i", video, "-filter_complex", VERT_FILTER,
+               "-map", "[v]", "-map", "0:a:0?",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", "6000k", "-bufsize", "12000k",
+               "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*2)",
+               "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-movflags", "+faststart", part]
+        flags = 0
+        if os.name == "nt":
+            flags = 0x08000000 | (0x00004000 if background else 0)   # tanpa jendela; latar = prioritas rendah
+        log(f"Video vertikal: encode {name} -> {os.path.basename(out)} (sekali saja, bisa beberapa menit)", sid)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                errors="replace", creationflags=flags)
+        errs, last = [], 0
+        for line in proc.stdout:
+            line = line.strip()
+            if stopped and stopped():
+                proc.terminate()
+                break
+            m = re.match(r"out_time_us=(\d+)", line)
+            if m and dur:
+                pct = min(100, int(int(m.group(1)) / 1e6 / dur * 100))
+                if pct >= last + 20:
+                    last = pct - pct % 20
+                    log(f"Video vertikal: {name} {last}%", sid)
+            elif line and not re.match(r"^\w+=", line):
+                errs = (errs + [line])[-3:]
+        code = proc.wait()
+        if code or (stopped and stopped()):
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            if stopped and stopped():
+                raise RuntimeError("Dibatalkan")
+            raise RuntimeError("Encode video vertikal gagal: " + (" | ".join(errs) or f"kode {code}"))
+        os.replace(part, out)
+        with open(out + ".json", "w", encoding="utf-8") as fh:
+            json.dump(want, fh)
+        log(f"Video vertikal siap: {os.path.basename(out)}", sid)
+        return out
+    finally:
+        lock.release()
+
+
+VERT_QUEUE = queue.Queue()       # (video, gaya) yang di-encode di latar, satu per satu
+_VERT_SEEN = set()
+
+
+def vertical_worker():
+    while True:
+        video, style = VERT_QUEUE.get()
+        try:
+            make_vertical(video, style, background=True)
+        except Exception as e:
+            log(f"Video vertikal (latar) gagal untuk {os.path.basename(video)}: {e}")
 
 
 BAG_FILE = os.path.join(BASE_DIR, "bags.json")
@@ -1145,7 +1241,8 @@ def new_session():
         "copies": 1, "tr_on": False, "tr_src": "id", "tr_langs": [], "tr_title": "", "tr_desc": "",
         "hours_max": 0, "minutes_max": 0, "end_early": 0, "end_early_min": 0,
         "min_ev": 0, "max_ev": 0, "shift": 0, "per_hour": 1, "jitter": 0,   # acak jadwal per sesi
-        "vert_on": False, "vert_res": "720x1280", "vert_mode": "blur", "vert_kbps": 3000,   # live vertikal 9:16
+        "vertical": "",                                   # "" asli, "crop" = vertikal 9:16
+        "ext_on": False, "ext_minutes": 10, "ext_min_viewers": 2, "ext_rounds": 2,   # extend otomatis
     }
 
 
@@ -1511,7 +1608,7 @@ def parse_hours(text):
     return out
 
 
-def gen_daily_times(d):
+def gen_daily_times(d, src=None):
     """Susun jadwal acak 1 hari: jam dasar +/- acak menit, +geser tiap event, lalu
     jumlah event hari itu diacak antara Min dan Max. Hasil: list 'HH:MM' terurut."""
     per = max(1, to_int(d.get("per_hour"), 1))
@@ -1524,6 +1621,8 @@ def gen_daily_times(d):
             t = b + k * shift
             if 0 <= t < 1440:
                 cand.add(t)
+                if src is not None:
+                    src[f"{t // 60:02d}:{t % 60:02d}"] = f"{base // 60:02d}:{base % 60:02d}"
     cand = sorted(cand)
     lo = max(0, to_int(d.get("min_ev"), 0))
     hi = max(lo, to_int(d.get("max_ev"), lo))
@@ -1539,7 +1638,7 @@ def sess_randomized(s):
                 or to_int(s.get("per_hour"), 1) > 1)
 
 
-def gen_session_times(s):
+def gen_session_times(s, src=None):
     """Jadwal 1 hari untuk sesi: jam mulai = jam dasar, lalu diacak seperti Mode Acak Harian.
     Max event 0 & Min 0 = tidak dibatasi (semua jam tayang)."""
     base = parse_times(s.get("start"))[0]
@@ -1549,7 +1648,38 @@ def gen_session_times(s):
     d = {"hours": "\n".join(base), "per_hour": max(1, to_int(s.get("per_hour"), 1)),
          "shift": to_int(s.get("shift"), 0), "jitter": to_int(s.get("jitter"), 0),
          "min_ev": lo, "max_ev": hi}
-    return gen_daily_times(d)
+    return gen_daily_times(d, src)
+
+
+def sess_sig(s):
+    """Penanda pengaturan jadwal; berubah = jadwal acak hari ini disusun ulang."""
+    return [s["start"], to_int(s.get("min_ev"), 0), to_int(s.get("max_ev"), 0), to_int(s.get("shift"), 0),
+            to_int(s.get("per_hour"), 1), to_int(s.get("jitter"), 0)]
+
+
+def base_of_slot(s, t, src=None):
+    """Jam dasar (yang diketik di 'Jam mulai') untuk baris berjam t."""
+    base = parse_times(s.get("start"))[0]
+    if not sess_randomized(s):
+        return t if t in base else None
+    if src and src.get(t) in base:
+        return src[t]
+    mins = lambda x: int(x[:2]) * 60 + int(x[3:])
+    shift, per = max(0, to_int(s.get("shift"), 0)), max(1, to_int(s.get("per_hour"), 1))
+    return min(base, key=lambda b: min(abs(mins(t) - mins(b) - k * shift) for k in range(per)), default=None)
+
+
+def session_fields(d):
+    """Isi sesi yang dinormalkan, untuk mengecek apakah dialog Edit benar-benar mengubah sesuatu."""
+    ref = new_session()
+    out = {k: d.get(k, v) for k, v in ref.items() if k not in ("id", "last_run", "daily")}
+    for k in ("title_src", "desc", "tr_title", "tr_desc", "video_src", "thumb_src"):
+        out[k] = str(out[k] or "").replace("\r\n", "\n").strip()
+    out["vertical"] = bool(out["vertical"])
+    out["days"] = sorted(out["days"])
+    out["start"] = parse_times(out["start"])[0]
+    out["tr_langs"] = sorted(out["tr_langs"] or [])
+    return out
 
 
 def set_app_id():
@@ -2567,51 +2697,11 @@ def _pick_available(cands, sid):
     return None
 
 
-def drive_file_link(fid):
-    return f"https://drive.google.com/file/d/{fid}/view"
-
-
-def drive_folder_link(fid):
-    return f"https://drive.google.com/drive/folders/{fid}"
-
-
-MEDIA_INFO = {}                 # rid live -> {"video": {...}, "thumb": {...}} file Drive yang dipakai
-PICK_FILE = os.path.join(BASE_DIR, "drive_pilihan.csv")
-_PICK_LOCK = threading.Lock()
-
-
-def note_drive_pick(sid, exts, fid, name, size, folder_id=None):
-    """Catat file Drive yang TERPILIH: log dengan link jelas + riwayat di drive_pilihan.csv (untuk dianalisa)."""
-    if sid == "preview":
-        return
-    kind = "thumb" if exts == IMG_EXT else "video"
-    info = {"id": fid, "name": name, "size": size or 0, "link": drive_file_link(fid),
-            "folder": drive_folder_link(folder_id) if folder_id else ""}
-    MEDIA_INFO.setdefault(sid, {})[kind] = info
-    log(f"Drive: {kind.upper()} TERPILIH -> {name} ({(size or 0) / 1048576:.0f} MB) | link file: {info['link']}"
-        + (f" | dari folder: {info['folder']}" if info["folder"] else ""), sid)
-    try:
-        import csv
-        r = RUNNING.get(sid)
-        chan = (r.s.get("channel") if r is not None else "") or ""
-        with _PICK_LOCK:
-            new = not os.path.exists(PICK_FILE)
-            with open(PICK_FILE, "a", newline="", encoding="utf-8-sig") as fh:
-                w = csv.writer(fh)
-                if new:
-                    w.writerow(["waktu", "channel", "sesi", "jenis", "nama_file", "ukuran_mb", "link_file", "link_folder"])
-                w.writerow([dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), chan, sid, kind, name,
-                            f"{(size or 0) / 1048576:.1f}", info["link"], info["folder"]])
-    except Exception as ex:
-        log(f"Riwayat Drive gagal ditulis: {ex}", sid)
-
-
 def _public_fetch(mode, src, exts, sid, direct, secret=None, pick_id=None):
     import requests
     fid = drive_id(src)
     if not fid:
         raise RuntimeError("Link / ID Google Drive tidak valid")
-    folder_id = fid if mode == "GDriveFolder" else None
     info = None
     if mode == "GDriveFolder":
         files = [f for f in _pub_list(fid) if f[1].lower().endswith(exts)]
@@ -2636,7 +2726,6 @@ def _public_fetch(mode, src, exts, sid, direct, secret=None, pick_id=None):
     if info is None:
         info = _pub_info_retry(fid, direct, sid)
     name, size = info["name"], info["size"]
-    note_drive_pick(sid, exts, fid, name, size, folder_id)
     safe = re.sub(r'[\\/:*?"<>|]', "_", name)
     if direct:
         if not size:
@@ -2698,7 +2787,6 @@ def drive_fetch(secret, mode, src, exts, sid, direct=False, pick=None):
         f = drv.files().get(fileId=fid, fields=fields, supportsAllDrives=True).execute()
 
     size = int(f.get("size") or 0)
-    note_drive_pick(sid, exts, f["id"], f["name"], size, fid if mode == "GDriveFolder" else None)
     safe = re.sub(r'[\\/:*?"<>|]', "_", f["name"])
     if direct:
         if not size:
@@ -3010,6 +3098,8 @@ class Runner:
         self.tr_args = None         # (judul, deskripsi, tags, kategori) bila Auto Translate aktif
         self.tr_data = None         # (bahasa asli YouTube, {kode: {title, description}})
         self.tr_ready = threading.Event()
+        self.time_up = False        # diakhiri oleh pengatur extend
+        self.done = threading.Event()
 
     def stop(self):
         self.stop_flag = True
@@ -3170,6 +3260,88 @@ class Runner:
         except Exception as e:
             log(f"Auto translate gagal: {e}", sid)
 
+    # ---- extend otomatis berdasarkan jumlah penonton
+    EXT_CHECK = 60        # detik antar cek penonton selama perpanjangan
+
+    def viewer_count(self, yt):
+        """Penonton yang sedang menonton; None bila tidak bisa dibaca."""
+        try:
+            items = yt.videos().list(part="liveStreamingDetails", id=self.bid).execute().get("items", [])
+            if not items:
+                return None
+            return to_int(items[0].get("liveStreamingDetails", {}).get("concurrentViewers"), 0)
+        except Exception as e:
+            log(f"Extend: gagal baca jumlah penonton ({str(e)[:120]})", self.s["id"])
+            return None
+
+    def _sleep_until(self, at):
+        """Tidur sampai waktu `at`. False bila live keburu dihentikan."""
+        while time.time() < at:
+            if self.stop_flag or self.done.wait(min(1, max(0.01, at - time.time()))):
+                return False
+        return not (self.stop_flag or self.done.is_set())
+
+    def extend_watch(self, end):
+        """Thread: saat durasi habis, perpanjang selama penonton masih cukup (maks ext_rounds putaran),
+        lalu akhiri live."""
+        s, sid = self.s, self.s["id"]
+        minutes = max(1, to_int(s.get("ext_minutes"), 10))
+        need = max(1, to_int(s.get("ext_min_viewers"), 2))
+        rounds = max(0, to_int(s.get("ext_rounds"), 2))
+        yt = None
+
+        def count():
+            nonlocal yt
+            try:
+                yt = yt or get_service(s["api"], False)
+            except Exception as e:
+                log(f"Extend: API tidak siap ({str(e)[:120]})", sid)
+                return None
+            return self.viewer_count(yt)
+
+        try:
+            if not self._sleep_until(end):
+                return
+            for n in range(1, rounds + 1):
+                seen = count()
+                if seen is None and self._sleep_until(time.time() + 15):
+                    seen = count()
+                if seen is None or seen < need:
+                    log("Extend: tidak diperpanjang, " + ("jumlah penonton tidak terbaca" if seen is None
+                        else f"penonton {seen} (batas {need})"), sid)
+                    break
+                end = time.time() + minutes * 60
+                log(f"Extend {n}/{rounds}: penonton {seen} -> durasi ditambah {minutes} menit", sid)
+                low = 0
+                while True:
+                    step = min(end, time.time() + self.EXT_CHECK)
+                    if not self._sleep_until(step):
+                        return
+                    if time.time() >= end - 1:
+                        break
+                    seen = count()
+                    if seen is None:
+                        continue
+                    low = low + 1 if seen < need else 0
+                    if low >= 2:       # 2x cek berturut-turut, supaya angka yang turun sesaat tidak memutus live
+                        log(f"Extend: penonton tinggal {seen} -> live diakhiri", sid)
+                        return self._end_now()
+            else:
+                if rounds:
+                    log(f"Extend: batas {rounds}x perpanjangan tercapai -> live diakhiri", sid)
+        except Exception as e:
+            log(f"Extend gagal: {e}", sid)
+        if not (self.stop_flag or self.done.is_set()):
+            self._end_now()
+
+    def _end_now(self):
+        self.time_up = True
+        while not self.done.is_set():
+            p = self.proc
+            if p and p.poll() is None:
+                p.terminate()
+            self.done.wait(1)
+
     def take_key(self, yt):
         """Ambil 1 stream key yang sedang tidak dipakai live lain.
         Return (key, stream_item atau None). (None, None) = pakai stream baru sekali pakai."""
@@ -3229,6 +3401,14 @@ class Runner:
                     self.paths.append(cp)   # dilepas (use_del) saat live selesai
             else:
                 self.paths.append(video)
+            if s.get("vertical"):
+                ui_q.put((sid, "Encode vertikal...", ""))
+                vert = make_vertical(video, s["vertical"], sid, stopped=lambda: self.stop_flag)
+                if vert != video:
+                    video, is_url = vert, False
+                    use_add(video)
+                    self.paths.append(video)
+                ui_q.put((sid, "Menyiapkan...", ""))
             thumb = None
             try:
                 thumb = resolve_media(s, "thumb", IMG_EXT)
@@ -3243,9 +3423,7 @@ class Runner:
             log(f"Judul: {title}", sid)
             log(f"Video: {urllib.parse.unquote(os.path.basename(video))}", sid)
             codecs = probe_codecs(video)
-            if vert_on(s):
-                log(f"LIVE VERTIKAL aktif: video di-encode ulang -> {vert_label(s)}", sid)
-            if codecs and not vert_on(s):
+            if codecs:
                 if codecs.get("video") != "h264":
                     log(f"PERINGATAN: codec video {codecs.get('video')} (YouTube butuh h264 untuk mode tanpa encode)", sid)
                 if codecs.get("audio") != "aac":
@@ -3335,25 +3513,25 @@ class Runner:
             flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
             quick_fails = 0
             first = True
-            while True:
+            extend = bool(s.get("ext_on")) and total is not None
+            while not self.time_up:
                 cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning", "-re", "-stream_loop", "-1"]
                 if is_url:
                     cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_on_network_error", "1",
                             "-reconnect_on_http_error", "4xx,5xx", "-reconnect_delay_max", "30"]
                 cmd += ["-i", video]
-                if total is not None:
+                if total is not None and not extend:
                     cmd += ["-t", str(max(10, int(total - (time.time() - t_live))))]
-                if vert_on(s):
-                    cmd += vert_args(s) + ["-f", "flv", url]
-                else:
-                    cmd += ["-c", "copy", "-f", "flv", url]
+                cmd += ["-c", "copy", "-f", "flv", url]
                 t_run = time.time()
                 self.proc = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                              text=True, creationflags=flags)
                 if first:
-                    log("ffmpeg jalan, stream dikirim ke YouTube ("
-                        + (f"VERTIKAL {vert_label(s)}" if vert_on(s) else "video asli, tanpa encode") + ")", sid)
+                    log("ffmpeg jalan, stream dikirim ke YouTube (" + ("video vertikal dari cache" if s.get("vertical")
+                        else "video asli, tanpa encode") + ")", sid)
                     ui_q.put((sid, "LIVE", None))
+                    if extend:
+                        threading.Thread(target=self.extend_watch, args=(t_live + total,), daemon=True).start()
                     if tr_active(s):
                         self.tr_args = (title, desc, tags, CATEGORIES.get(s["category"], "1"))
                         threading.Thread(target=self.prepare_translations, daemon=True,
@@ -3369,9 +3547,9 @@ class Runner:
                         log(f"ffmpeg: {line}", sid)
                 code = self.proc.wait()
                 log(f"ffmpeg berhenti (kode {code})", sid)
-                if self.stop_flag:
+                if self.stop_flag or self.time_up:
                     break
-                if total is not None and time.time() - t_live >= total - 5:
+                if total is not None and not extend and time.time() - t_live >= total - 5:
                     break   # durasi yang dijadwalkan sudah habis
                 # berhenti tak terduga (jaringan / Drive / RTMP putus): sambung lagi otomatis
                 if time.time() - t_run < 30:
@@ -3383,7 +3561,7 @@ class Runner:
                 wait = min(3 * (quick_fails + 1), 30)
                 log(f"Live tidak dihentikan: menyambung ulang dalam {wait} detik...", sid)
                 for _ in range(wait):
-                    if self.stop_flag:
+                    if self.stop_flag or self.time_up:
                         break
                     time.sleep(1)
                 if self.stop_flag:
@@ -3395,6 +3573,7 @@ class Runner:
             log(f"ERROR: {e}", sid)
             self.finish()
         finally:
+            self.done.set()
             for p in self.paths:
                 use_del(p)
             if self.key_slot:
@@ -3760,9 +3939,9 @@ class SessionDialog(tk.Toplevel):
     STR_KEYS = ("channel", "api", "title_mode", "title_src", "video_mode", "video_src",
                 "thumb_mode", "thumb_src", "category", "tags", "start", "privacy")
 
-    def __init__(self, parent, accounts, data, is_new=False):
+    def __init__(self, parent, accounts, data, is_new=False, slot_note=""):
         super().__init__(parent)
-        self.title("Sesi Stream")
+        self.title("Sesi Stream" + (f" - jam {data['start']}" if slot_note else ""))
         self.switch_api = None
         self._cur_api = data.get("api", "")
         self.transient(parent)
@@ -3787,12 +3966,11 @@ class SessionDialog(tk.Toplevel):
         self.v["minutes_max"] = tk.IntVar(value=max(0, to_int(d.get("minutes_max"), 0)))
         self.v["end_early"] = tk.IntVar(value=max(0, to_int(d.get("end_early"), 0)))
         self.v["end_early_min"] = tk.IntVar(value=max(0, to_int(d.get("end_early_min"), 0)))
-        for k, dv in (("min_ev", 0), ("max_ev", 0), ("shift", 0), ("per_hour", 1), ("jitter", 0)):
+        for k, dv in (("min_ev", 0), ("max_ev", 0), ("shift", 0), ("per_hour", 1), ("jitter", 0),
+                      ("ext_minutes", 10), ("ext_min_viewers", 2), ("ext_rounds", 2)):
             self.v[k] = tk.IntVar(value=max(0, to_int(d.get(k), dv)))
-        self.v["vert_on"] = tk.BooleanVar(value=bool(d.get("vert_on")))
-        self.v["vert_res"] = tk.StringVar(value=d.get("vert_res") if d.get("vert_res") in VERT_RES else VERT_RES[0])
-        self.v["vert_kbps"] = tk.IntVar(value=max(1000, to_int(d.get("vert_kbps"), VERT_KBPS[self.v["vert_res"].get()])))
-        self.vert_mode_lbl = tk.StringVar(value=VERT_MODES.get(d.get("vert_mode"), VERT_MODES["blur"]))
+        self.v["ext_on"] = tk.BooleanVar(value=bool(d.get("ext_on")))
+        self.v["vertical"] = tk.StringVar(value=VERT_STYLES[1 if d.get("vertical") else 0][1])
 
         # ---------- komponen tampilan: kartu bagian + label + petunjuk
         row = [0]
@@ -3826,8 +4004,8 @@ class SessionDialog(tk.Toplevel):
             if sub:
                 ttk.Label(fr, text=sub, foreground=MUTED, font=F(8)).pack(anchor="w")
 
-        def hint(body, r, text, col=1, span=3):
-            ttk.Label(body, text=text, foreground=MUTED, font=F(9), wraplength=640, justify="left"
+        def hint(body, r, text, col=1, span=3, wrap=640):
+            ttk.Label(body, text=text, foreground=MUTED, font=F(9), wraplength=wrap, justify="left"
                       ).grid(row=r, column=col, columnspan=span, sticky="w", pady=(0, 6))
 
         # ---------- judul halaman
@@ -3838,6 +4016,9 @@ class SessionDialog(tk.Toplevel):
         ttk.Label(hd, style="Muted.TLabel", wraplength=860, justify="left", text=(
             "Satu sesi = satu paket live: isi konten, media, dan jadwalnya. Pada jam mulai, aplikasi membuat event "
             "YouTube, memasang thumbnail, lalu menyalakan stream secara otomatis.")).pack(anchor="w", pady=(2, 0))
+        if slot_note:
+            tk.Label(hd, text=slot_note, anchor="w", justify="left", wraplength=860, padx=12, pady=8, font=F(9),
+                     fg=P["warn"], bg=blend(P["bg"], P["warn"], 0.12)).pack(fill="x", pady=(8, 0))
 
         # ---------- 1. Channel & Akun
         b = card("\u25c9", "Channel & Akun",
@@ -3948,46 +4129,16 @@ class SessionDialog(tk.Toplevel):
         source_row(0, "Video", "sumber siaran", "video_mode", "video_src", "video")
         source_row(1, "Thumbnail", "gambar sampul (maks 2 MB)", "thumb_mode", "thumb_src", "img")
         hint(b, 2, "File = satu file  \u00b7  Folder = dipilih acak tiap live  \u00b7  GDriveFile / GDriveFolder = "
-                   "tempel link atau ID Google Drive. Video sebaiknya h264 + aac.", col=1, span=3)
-        # --- Live Vertikal: video di-encode ke 9:16 sebelum dikirim ke YouTube
-        lab(b, 3, "Live Vertikal", "encode ke 9:16")
-        vf = ttk.Frame(b)
-        vf.grid(row=3, column=1, columnspan=3, sticky="w", pady=5)
-        ttk.Checkbutton(vf, text="Aktifkan - video di atas di-encode jadi vertikal (9:16)",
-                        variable=self.v["vert_on"]).pack(side="left")
-        vo = ttk.Frame(b)
-        vo.grid(row=4, column=1, columnspan=3, sticky="w", pady=(0, 5))
-        ttk.Label(vo, text="Resolusi").pack(side="left", padx=(0, 4))
-        cb_res = ttk.Combobox(vo, textvariable=self.v["vert_res"], values=VERT_RES, state="readonly", width=10)
-        cb_res.pack(side="left", padx=(0, 12))
-        ttk.Label(vo, text="Tampilan").pack(side="left", padx=(0, 4))
-        cb_mode = ttk.Combobox(vo, textvariable=self.vert_mode_lbl, values=list(VERT_MODES.values()),
-                               state="readonly", width=24)
-        cb_mode.pack(side="left", padx=(0, 12))
-        ttk.Label(vo, text="Bitrate").pack(side="left", padx=(0, 4))
-        sp_kb = ttk.Spinbox(vo, from_=1000, to=12000, increment=500, textvariable=self.v["vert_kbps"], width=6)
-        sp_kb.pack(side="left")
-        ttk.Label(vo, text="kbps").pack(side="left", padx=(2, 0))
-
-        def vert_upd(*_):
-            st = "readonly" if self.v["vert_on"].get() else "disabled"
-            cb_res.config(state=st)
-            cb_mode.config(state=st)
-            sp_kb.config(state="normal" if self.v["vert_on"].get() else "disabled")
-
-        def vert_res_changed(*_):
-            if to_int(self.v["vert_kbps"].get(), 0) in VERT_KBPS.values():    # masih bawaan -> ikut resolusi
-                self.v["vert_kbps"].set(VERT_KBPS.get(self.v["vert_res"].get(), 3000))
-        self.v["vert_on"].trace_add("write", vert_upd)
-        self.v["vert_res"].trace_add("write", vert_res_changed)
-        vert_upd()
-        hint(b, 5, "Pas + latar blur = video utuh di tengah, latar buram dari video yang sama  \u00b7  Penuh = mengisi "
-                   "layar, sisi kiri-kanan terpotong  \u00b7  Pas + bar hitam = utuh dengan pita hitam. "
-                   "Encode memakai CPU (720x1280 lebih ringan dari 1080x1920); tiap live serentak = 1 encode.",
-             col=1, span=3)
+                   "tempel link atau ID Google Drive. Video sebaiknya h264 + aac.", col=1, span=3, wrap=400)
+        lab(b, 3, "Orientasi video", "regular / vertikal")
+        ttk.Combobox(b, textvariable=self.v["vertical"], values=[n for _, n in VERT_STYLES], state="readonly",
+                     width=44).grid(row=3, column=1, columnspan=3, sticky="w", pady=5)
+        hint(b, 4, "Vertikal di-encode sekali ke folder cache (vertikaldari<nama video>.mp4). Video lokal mulai "
+                   "di-encode di latar setelah Simpan; video Google Drive di-encode saat live disiapkan.",
+             col=1, span=3, wrap=400)
         self.tp = ThumbPreview(b, lambda: (self.v["api"].get(), self.v["thumb_mode"].get(),
                                            self.v["thumb_src"].get().strip()))
-        self.tp.grid(row=0, column=4, rowspan=6, sticky="n", padx=(16, 0), pady=3)
+        self.tp.grid(row=0, column=4, rowspan=5, sticky="n", padx=(16, 0), pady=3)
         self.v["thumb_src"].trace_add("write", lambda *_: self.after(500, self.tp.auto))
         self.after(300, self.tp.auto)
 
@@ -4120,6 +4271,25 @@ class SessionDialog(tk.Toplevel):
         ttk.Label(cpf, foreground=MUTED, text="  menyalin pengaturan sesi ini ke semua sesi lain di channel yang sama; "
                   "Hari & Jam mulai TIDAK diubah").pack(side="left")
 
+        # ---------- 7. Extend otomatis
+        b = card("\u2795", "Extend Otomatis (berdasarkan penonton)",
+                 "Saat durasi habis, live diperpanjang kalau masih ada yang menonton.", P["ok"])
+        lab(b, 0, "Aktifkan", "tidak berlaku bila Nonstop")
+        ttk.Checkbutton(b, text="Perpanjang otomatis", variable=self.v["ext_on"]
+                        ).grid(row=0, column=1, sticky="w", pady=5)
+        for r, (key, text, sub, unit, lo, hi) in enumerate((
+                ("ext_minutes", "Lama perpanjangan", "tiap putaran", "menit", 1, 600),
+                ("ext_min_viewers", "Minimal penonton", "supaya diperpanjang", "orang", 1, 100000),
+                ("ext_rounds", "Maksimal putaran", "berapa kali extend", "kali", 1, 20)), 1):
+            lab(b, r, text, sub)
+            xf = ttk.Frame(b)
+            xf.grid(row=r, column=1, columnspan=3, sticky="w", pady=5)
+            ttk.Spinbox(xf, from_=lo, to=hi, textvariable=self.v[key], width=6).pack(side="left")
+            ttk.Label(xf, text=unit).pack(side="left", padx=(4, 0))
+        hint(b, 4, "Contoh 10 menit, minimal 2, maksimal 2 kali: durasi habis & penonton 2 atau lebih -> +10 menit. "
+                   "Selama itu penonton dicek tiap 1 menit; bila 2x berturut-turut di bawah 2, live diakhiri. "
+                   "Masih cukup di akhir 10 menit -> +10 menit sekali lagi, lalu selesai.")
+
         ttk.Label(foot, style="FootMuted.TLabel", text="Esc = batal").pack(side="left")
         ttk.Button(foot, text="Simpan", style="Accent.TButton", command=self.ok).pack(side="right")
         ttk.Button(foot, text="Batal", command=self.destroy).pack(side="right", padx=(0, 8))
@@ -4127,10 +4297,11 @@ class SessionDialog(tk.Toplevel):
         self.wait_window()
 
     DUR_KEYS = ("hours", "minutes", "hours_max", "minutes_max", "nonstop", "end_early_min", "end_early", "copies",
-                "min_ev", "max_ev", "shift", "per_hour", "jitter")
+                "min_ev", "max_ev", "shift", "per_hour", "jitter",
+                "ext_on", "ext_minutes", "ext_min_viewers", "ext_rounds")
     OTHER_KEYS = ("category", "tags", "privacy")
-    CONTENT_KEYS = ("title_mode", "title_src", "desc", "video_mode", "video_src", "thumb_mode", "thumb_src",
-                    "tr_on", "tr_src", "tr_langs", "tr_title", "tr_desc") + VERT_KEYS
+    CONTENT_KEYS = ("title_mode", "title_src", "desc", "video_mode", "video_src", "vertical", "thumb_mode", "thumb_src",
+                    "tr_on", "tr_src", "tr_langs", "tr_title", "tr_desc")
 
     def copy_to_all(self):
         """Salin pengaturan sesi ini ke semua sesi lain di channel yang sama. Hari & jam mulai tidak disentuh."""
@@ -4152,7 +4323,7 @@ class SessionDialog(tk.Toplevel):
         ttk.Label(win, wraplength=460, justify="left", text=(
             f"Salin ke {len(targets)} sesi lain di channel ini. Hari & Jam mulai tiap sesi TIDAK diubah.\n"
             "Pilih yang mau disalin:")).pack(anchor="w", padx=16, pady=(14, 6))
-        ttk.Checkbutton(win, variable=c_dur, text="Durasi, End stream, Nonstop, Live serentak, Event per hari & acak jadwal"
+        ttk.Checkbutton(win, variable=c_dur, text="Durasi, End stream, Extend, Nonstop, Live serentak, Event per hari & acak jadwal"
                         ).pack(anchor="w", padx=24, pady=2)
         ttk.Checkbutton(win, variable=c_oth, text="Kategori, Tags, Privasi").pack(anchor="w", padx=24, pady=2)
         ttk.Checkbutton(win, variable=c_con, text="Judul, Deskripsi, Video, Thumbnail, Translate"
@@ -4199,10 +4370,13 @@ class SessionDialog(tk.Toplevel):
         d["title_src"] = self.title_box.get("1.0", "end-1c").strip()
         d["title_mode"] = "Manual"
         d.update(self.tr.get())
-        d["vert_on"] = bool(self.v["vert_on"].get())
-        d["vert_res"] = self.v["vert_res"].get() if self.v["vert_res"].get() in VERT_RES else VERT_RES[0]
-        d["vert_mode"] = next((k for k, v in VERT_MODES.items() if v == self.vert_mode_lbl.get()), "blur")
-        d["vert_kbps"] = max(1000, min(12000, to_int(self.v["vert_kbps"].get(), VERT_KBPS[d["vert_res"]])))
+        d["vertical"] = next((k for k, n in VERT_STYLES if n == self.v["vertical"].get()), "")
+        d["ext_on"] = bool(self.v["ext_on"].get())
+        for k, dv in (("ext_minutes", 10), ("ext_min_viewers", 2), ("ext_rounds", 2)):
+            try:
+                d[k] = max(1, to_int(self.v[k].get(), dv))
+            except tk.TclError:
+                d[k] = dv
         return d
 
     def preview(self, which):
@@ -5227,6 +5401,8 @@ class App(tk.Tk):
         self.refresh()
         self.after(200, self.pump)
         threading.Thread(target=self.scheduler, daemon=True).start()
+        threading.Thread(target=vertical_worker, daemon=True).start()
+        self.queue_vertical()
         log("Aplikasi siap. ffmpeg: " + (find_ffmpeg() or "TIDAK DITEMUKAN"))
         self.log_accounts()
         self.snapshot("mulai")
@@ -5316,6 +5492,26 @@ class App(tk.Tk):
         json.dump(self.sessions, open(path, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
         if path == DATA_FILE:
             self.auto_backup()
+            self.queue_vertical()
+
+    def queue_vertical(self):
+        """Antrekan video lokal milik sesi vertikal supaya sudah jadi sebelum jam live."""
+        try:
+            for x in list(self.sessions):
+                style, mode, src = x.get("vertical"), x.get("video_mode", ""), x.get("video_src", "")
+                if not style or mode.startswith("GDrive"):
+                    continue
+                if mode.startswith("File"):
+                    files = [src] if os.path.isfile(src) else []
+                else:
+                    files = local_files(src, VIDEO_EXT)
+                for p in files:
+                    key = (os.path.abspath(p), style, int(os.path.getmtime(p)))
+                    if key not in _VERT_SEEN:
+                        _VERT_SEEN.add(key)
+                        VERT_QUEUE.put((p, style))
+        except Exception as e:
+            log(f"Antrean video vertikal gagal: {e}")
 
     # ---- UI
     # ---- UI
@@ -6358,6 +6554,20 @@ class App(tk.Tk):
         s = self.current()
         if not s:
             return
+        t = self.sel_slot()
+        if t and len(parse_times(s["start"])[0]) > 1:
+            return self.edit_slot(s, t)
+        self.edit_session(s)
+
+    def edit_all(self):
+        """Edit seluruh sesi (semua jam sekaligus)."""
+        if self.sel_daily() or self.sel_eternal():
+            return self.edit()
+        s = self.current()
+        if s:
+            self.edit_session(s)
+
+    def edit_session(self, s):
         dlg = SessionDialog(self, self.conf["accounts"], s)
         if dlg.result:
             self.plan_cache.clear()
@@ -6366,6 +6576,66 @@ class App(tk.Tk):
             self.remember_tpl(s)
             self.save_data()
             self.refresh()
+
+    def edit_slot(self, s, t):
+        """Edit 1 jam saja. Bila ada yang diubah, jam itu dipisah jadi sesi sendiri; jam lain tidak berubah."""
+        today = dt.datetime.now().strftime("%Y-%m-%d")
+        src = ((self.conf.get("sess_plan") or {}).get(s["id"]) or {}).get("base") or {}
+        base = base_of_slot(s, t, src)
+        if not base:
+            return self.edit_session(s)
+        if any(r.partition(":")[2].startswith(slot_tag(t)) for r in children(s["id"])):
+            return messagebox.showinfo("Info", f"Jam {t} sedang disiapkan / live. Stop dulu atau tunggu selesai, "
+                                               "baru diedit.", parent=self)
+        one = json.loads(json.dumps(s))
+        one.update(id=uuid.uuid4().hex, start=base, fired=[], last_run="")
+        note = f"\u2139  Anda mengedit jam {base} saja. Jam lain di sesi ini tidak berubah."
+        if sess_randomized(s):
+            note += f" Baris {t} adalah hasil acak dari jam dasar {base}."
+        dlg = SessionDialog(self, self.conf["accounts"], one, slot_note=note)
+        new = dlg.result
+        if not new or session_fields(new) == session_fields(one):
+            return
+        if s not in self.sessions or base not in parse_times(s["start"])[0]:
+            return
+        with self.plan_lock:
+            old_times = self.session_times(s)
+            sp = self.conf.setdefault("sess_plan", {})
+            src = (sp.get(s["id"]) or {}).get("base") or {}
+            gone = [x for x in old_times if base_of_slot(s, x, src) == base]
+            fired = set(s.get("fired", []))
+            rest = [b for b in parse_times(s["start"])[0] if b != base]
+            if not rest:
+                return
+            same_time = parse_times(new["start"])[0] == [base]
+            new.update(daily=False, fired=[f"{today} {x}" for x in gone if same_time and f"{today} {x}" in fired])
+            s["start"] = "\n".join(rest)
+            # jam acak hari ini dipertahankan, baik untuk sesi lama maupun sesi hasil pisahan
+            if sess_randomized(s):
+                keep = [x for x in old_times if x not in gone]
+                sp[s["id"]] = {"date": today, "sig": sess_sig(s), "times": keep,
+                               "base": {x: src[x] for x in keep if x in src}}
+            same_rule = sess_sig(new)[1:] == sess_sig(s)[1:]
+            if same_time and same_rule and sess_randomized(new):
+                sp[new["id"]] = {"date": today, "sig": sess_sig(new), "times": gone,
+                                 "base": {x: base for x in gone}}
+            slots = self.conf.setdefault("slot_plan", {})
+            old_plan = (slots.get(s["id"]) or {}).get("slots") or {}
+            moved = {x: old_plan.pop(x) for x in gone if x in old_plan}
+            media = ("api", "video_mode", "video_src", "thumb_mode", "thumb_src")
+            if same_time and moved and all(new.get(k) == s.get(k) for k in media):
+                slots[new["id"]] = {"date": today, "slots": moved}
+            rp = (self.conf.get("round_plan") or {}).get(s.get("api"))
+            if rp:
+                rp["skip"] = [k.replace(s["id"] + "@", new["id"] + "@") if k.split("@")[1] in gone else k
+                              for k in rp.get("skip", [])]
+            self.sessions.insert(self.sessions.index(s) + 1, new)
+        self.plan_cache.clear()
+        self.remember_tpl(dict(new, start="\n".join(parse_times(s["start"] + "\n" + new["start"])[0])))
+        self.save_data()
+        self.save_conf()
+        self.refresh()
+        log(f"Jam {base} dipisah dan disimpan sendiri; {len(rest)} jam lain tidak berubah", new["id"])
 
     def sel_session_ids(self):
         """ID sesi unik dari semua baris terpilih (baris Live Abadi dilewati)."""
@@ -6449,6 +6719,7 @@ class App(tk.Tk):
         st = "normal" if n else "disabled"
         m = tk.Menu(self, tearoff=0)
         m.add_command(label="Edit", state=st, command=self.edit)
+        m.add_command(label="Edit Semua Jam (satu sesi)", state=st, command=self.edit_all)
         m.add_command(label="Duplikasi" + (f" ({n} baris)" if n > 1 else ""), state=st, command=self.dup)
         m.add_command(label="Hapus" + (f" ({n} baris)" if n > 1 else ""), state=st, command=self.delete)
         m.add_separator()
@@ -6456,9 +6727,6 @@ class App(tk.Tk):
         m.add_command(label="Nonaktifkan Jadwal", state=st, command=self.off_sched)
         m.add_command(label="Live Sekarang (langsung tayang)...", state=st, command=self.live_now)
         m.add_command(label="Stop Live", state=st, command=self.stop)
-        m.add_separator()
-        m.add_command(label="Salin link video Drive", state=st, command=self.copy_video_link)
-        m.add_command(label="Buka video di Drive (browser)", state=st, command=lambda: self.copy_video_link(True))
         m.add_separator()
         m.add_command(label="Pilih Semua (Ctrl+A)", command=self.select_all)
         try:
@@ -6629,68 +6897,6 @@ class App(tk.Tk):
                                 "\n\nTidak ada live yang dimulai sekarang. Live mulai otomatis di jam-jam di atas "
                                 "selama aplikasi tetap terbuka.", parent=self)
 
-    def video_links(self):
-        """[(keterangan, link)] file video Drive untuk baris terpilih: yang SEDANG/PERNAH dipakai live, atau
-        jatah rencana hari ini, atau sumber (folder/file) yang diisi di pengaturan."""
-        sel = self.tree.selection()
-        if not sel:
-            return []
-        iid = sel[0]
-        if iid in self.aid_map:
-            sid, tag, s = iid, None, None
-        elif self.daily_map.get(iid):
-            acc, t = self.daily_map[iid]
-            sid, tag, s = "DL-" + chan_aid(acc), (slot_tag(t) if t else None), None
-        else:
-            sid, _, t = iid.partition("@")
-            tag = slot_tag(t) if t else None
-            s = next((x for x in self.sessions if x["id"] == sid), None)
-        got = [k for k in MEDIA_INFO if (k == sid or k.startswith(sid + ":"))
-               and (not tag or k.partition(":")[2].startswith(tag)) and "video" in MEDIA_INFO[k]]
-        if got:
-            i = MEDIA_INFO[got[-1]]["video"]
-            out = [(f"File: {i['name']}", i["link"])]
-            if i.get("folder"):
-                out.append(("Folder sumber", i["folder"]))
-            return out
-        if s is not None and tag:
-            t = iid.partition("@")[2]
-            e = self.slot_entry(s, t) or {}
-            if e.get("video") and s.get("video_mode") == "GDriveFolder":
-                out = [(f"Jatah hari ini: {e.get('video_name', e['video'])}", drive_file_link(e["video"]))]
-                out.append(("Folder sumber", drive_folder_link(drive_id(s["video_src"]) or "")))
-                return out
-        src = s.get("video_src") if s else None
-        if s is None and iid in self.aid_map:
-            src = get_chan(self.aid_map[iid])["eternal"].get("video_src")
-        if src and drive_id(src):
-            fid = drive_id(src)
-            mode = (s or {}).get("video_mode", "GDriveFolder")
-            return [("Belum ada file terpilih - sumber video", drive_folder_link(fid) if "Folder" in mode else drive_file_link(fid))]
-        return []
-
-    def copy_video_link(self, open_browser=False):
-        links = self.video_links()
-        if not links:
-            return messagebox.showinfo("Link video", "Baris ini tidak memakai video dari Google Drive, atau belum ada "
-                                       "file yang terpilih. Link muncul setelah live mulai (juga ada di log dan "
-                                       "drive_pilihan.csv).", parent=self)
-        text = "\n".join(f"{a}\n{b}" for a, b in links)
-        try:
-            self.clipboard_clear()
-            self.clipboard_append(links[0][1])
-        except Exception:
-            pass
-        log("Link video Drive: " + " | ".join(f"{a}: {b}" for a, b in links))
-        if open_browser:
-            try:
-                import webbrowser
-                webbrowser.open(links[0][1])
-            except Exception:
-                pass
-        else:
-            messagebox.showinfo("Link video Drive", text + "\n\n(link file sudah disalin ke clipboard)", parent=self)
-
     def live_now(self):
         """Live LANGSUNG sekarang untuk baris terpilih (bukan menunggu jadwal) - minta konfirmasi dulu."""
         if not self.tree.selection():
@@ -6834,13 +7040,14 @@ class App(tk.Tk):
             return base
         with self.plan_lock:
             today = dt.datetime.now().strftime("%Y-%m-%d")
-            sig = [s["start"], to_int(s.get("min_ev"), 0), to_int(s.get("max_ev"), 0), to_int(s.get("shift"), 0),
-                   to_int(s.get("per_hour"), 1), to_int(s.get("jitter"), 0)]
+            sig = sess_sig(s)
             sp = self.conf.setdefault("sess_plan", {})
             p = sp.get(s["id"])
             if not p or p.get("date") != today or p.get("sig") != sig:
-                times = gen_session_times(s)
-                sp[s["id"]] = p = {"date": today, "sig": sig, "times": times}
+                src = {}
+                times = gen_session_times(s, src)
+                sp[s["id"]] = p = {"date": today, "sig": sig, "times": times,
+                                   "base": {t: src[t] for t in times if t in src}}
                 self.save_conf()
                 log(f"Jadwal acak hari ini: {len(times)} event -> " + (", ".join(times) or "(kosong)"), s["id"])
             return list(p["times"])
@@ -6993,10 +7200,6 @@ class App(tk.Tk):
                 s[kind + "_mode"], s[kind + "_src"] = ee[kind + "_mode"], ee[kind + "_src"]
             elif base:
                 s[kind + "_mode"], s[kind + "_src"] = base[kind + "_mode"], base[kind + "_src"]
-                if kind == "video":
-                    for k in VERT_KEYS:      # video ikut sesi -> setelan vertikal ikut sesi juga
-                        if k in base:
-                            s[k] = base[k]
         return s
 
     def tick_eternal(self, acc):
