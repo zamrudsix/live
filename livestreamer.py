@@ -1,7 +1,13 @@
 ﻿#!/usr/bin/env python3
 """
-LiveStreamer 1.0.22 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.23 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 1.0.23:
+- Jam tayang tepat: media disiapkan 15 menit sebelum jadwal (config "prep_minutes"), event YouTube & stream
+  baru dimulai pada jamnya. Zona waktu PC ditampilkan di kanan atas.
+- Acak video & thumbnail: tidak berulang sebelum semua terpakai, file baru di folder langsung ikut,
+  jatah lama dibuang bila sumber media diganti.
 
 Baru di 1.0.22:
 - Video vertikal selalu diperbesar & dipotong (pilihan bingkai hitam / blur dihapus).
@@ -555,7 +561,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.22"
+APP_NAME = "LiveStreamer 1.0.23"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -926,12 +932,20 @@ def bag_pick(name, items, ok=None, consume=True):
     with _BAG_LOCK:
         bags = _bags_load()
         rest = [i for i in bags.get(name, []) if i in items]
+        known = bags.get(name + "#all")
+        if known is not None and rest:
+            for i in items:                  # file baru di folder langsung ikut putaran ini
+                if i not in known:
+                    rest.insert(random.randint(0, len(rest)), i)
+                    bags[name] = rest
+        bags[name + "#all"] = items
         for attempt in (0, 1):
             for i in rest:
                 if ok is None or ok(i):
                     if consume:
                         rest.remove(i)
                         bags[name] = rest
+                        bags[name + "#last"] = i      # putaran baru tidak diawali file yang barusan dipakai
                         _bags_save()
                     return i
             if attempt == 0:
@@ -2863,6 +2877,8 @@ def resolve_media(s, kind, exts):
 
 # ----------------------------------------------------------------- runner
 RUNNING = {}          # rid -> Runner
+PREP_MINUTES = 15     # media disiapkan sekian menit sebelum jam jadwal
+EVENT_LEAD = 20       # detik: event dibuat sedikit sebelum jam, supaya tayang pas di jamnya
 KEY_LOCK = threading.Lock()
 KEYS_BUSY = set()     # (api, key) yang sedang dipakai live
 ETERNAL_NEXT = {}     # rid live abadi -> waktu paling cepat boleh nyala lagi
@@ -3099,6 +3115,7 @@ class Runner:
         self.tr_data = None         # (bahasa asli YouTube, {kode: {title, description}})
         self.tr_ready = threading.Event()
         self.time_up = False        # diakhiri oleh pengatur extend
+        self.requeue = False        # persiapan dibatalkan karena jadwal / pengaturan berubah
         self.done = threading.Event()
 
     def stop(self):
@@ -3128,13 +3145,20 @@ class Runner:
         """Live yang punya jadwal (_sched_at): persiapan (media, judul) boleh duluan, tapi event YouTube
         BARU dibuat saat waktunya tiba. Dipanggil tepat sebelum liveBroadcasts().insert."""
         at = self.s.get("_sched_at")
-        if not at or time.time() >= at - 1:
+        if not at:
+            return
+        go = at - EVENT_LEAD
+        if time.time() >= go:
+            late = time.time() - at
+            if late > 90:
+                log(f"TERLAMBAT {int(late // 60)} menit dari jadwal: persiapan video belum selesai pada jamnya "
+                    "(naikkan 'prep_minutes' di config.json)", self.s["id"])
             return
         sid = self.s["id"]
         hhmm = dt.datetime.fromtimestamp(at).strftime("%H:%M")
         log(f"Belum waktunya live: persiapan selesai, event YouTube baru dibuat pukul {hhmm}", sid)
         ui_q.put((sid, f"Menunggu jadwal {hhmm}", None))
-        while time.time() < at - 1:
+        while time.time() < go:
             if self.stop_flag:
                 raise RuntimeError("Dibatalkan")
             time.sleep(1)
@@ -3568,9 +3592,12 @@ class Runner:
                     break
             self.finish()
         except Exception as e:
-            self.failed = True
-            self.final = "Error"
-            log(f"ERROR: {e}", sid)
+            if self.requeue:
+                log("Persiapan diulang karena jadwal / pengaturan berubah", sid)
+            else:
+                self.failed = True
+                self.final = "Error"
+                log(f"ERROR: {e}", sid)
             self.finish()
         finally:
             self.done.set()
@@ -5382,6 +5409,7 @@ class App(tk.Tk):
         self.bags = {}     # akun -> antrean sesi untuk mode acak harian
         self.plan_cache = {}  # (sesi, tanggal, jam) -> judul yang sudah digenerate
         self.drive_lists = {}
+        self.drive_times = {}
         self.plan_dirty = False
         self.plan_lock = threading.RLock()
         self.aid_map = {}
@@ -6123,9 +6151,11 @@ class App(tk.Tk):
         return (p.get("slots") or {}).get(t)
 
     def _load_drive_list(self, fid):
-        if fid in self.drive_lists:
+        if fid in self.drive_lists and (self.drive_lists[fid] is None
+                                        or time.time() - self.drive_times.get(fid, 0) < 600):
             return
-        self.drive_lists[fid] = None
+        self.drive_lists.setdefault(fid, None)
+        self.drive_times[fid] = time.time()
 
         def go():
             try:
@@ -6147,25 +6177,28 @@ class App(tk.Tk):
             self.plan_dirty = True    # tabel diperbarui oleh sys_tick (thread utama)
         threading.Thread(target=go, daemon=True).start()
 
-    def _plan_media(self, mode, src, exts, kind):
+    def _plan_media(self, mode, src, exts, kind, used=()):
         """Jatah 1 file untuk 1 jadwal (shuffle-bag, tanpa ulang). Return (pick, nama) atau None."""
         if mode == "GDriveFolder" and DRIVE_PUBLIC:
             fid = drive_id(src)
             if not fid:
                 return None
+            self._load_drive_list(fid)          # muat / segarkan di latar
             lst = self.drive_lists.get(fid)
             if lst is None:
-                self._load_drive_list(fid)
                 return None
             files = [f for f in lst if f[1].lower().endswith(exts)]
             if not files:
                 return None
-            got = bag_pick("D|" + fid + "|" + ",".join(exts[:2]), [f[0] for f in files])
+            name, ids = "D|" + fid + "|" + ",".join(exts[:2]), [f[0] for f in files]
+            # utamakan yang belum dijatah hari ini; baru boleh berulang bila semua sudah terpakai
+            got = bag_pick(name, ids, ok=lambda i: i not in used) or bag_pick(name, ids)
             return (got, next((f[1] for f in files if f[0] == got), got)) if got else None
         if mode.startswith("File") or mode.startswith("GDrive"):
             return None
         files = local_files(src, exts)
-        got = bag_pick(local_bag(src, exts), files) if files else None
+        name = local_bag(src, exts)
+        got = (bag_pick(name, files, ok=lambda i: i not in used) or bag_pick(name, files)) if files else None
         return (got, os.path.basename(got)) if got else None
 
     def build_slot_plan(self):
@@ -6194,7 +6227,10 @@ class App(tk.Tk):
                     del slots[t]
                     changed = True
                 keys = parse_keys(get_chan(s["api"])["keys"])
+                hhmm = now.strftime("%H:%M")
                 for t in times:
+                    if t < hhmm and t not in slots:
+                        continue      # jam sudah lewat: jangan habiskan jatah acak
                     if self.round_skipped(s, t):
                         slots.pop(t, None)
                         continue
@@ -6206,9 +6242,17 @@ class App(tk.Tk):
                         e["key"] = bag_pick("K|" + s["api"], keys)
                         changed = True
                     for kind, exts in (("video", VIDEO_EXT), ("thumb", IMG_EXT)):
+                        source = f"{s[kind + '_mode']}|{s[kind + '_src']}"
+                        if e.get(kind + "_from") != source:      # sumber media diganti -> acak ulang
+                            for x in (kind, kind + "_name", "_logged"):
+                                e.pop(x, None)
+                            e[kind + "_from"] = source
+                            changed = True
                         if e.get(kind):
                             continue
-                        r = self._plan_media(s[kind + "_mode"], s[kind + "_src"], exts, kind)
+                        used = {x.get(kind) for p2 in sp.values() if p2.get("date") == today
+                                for x in p2.get("slots", {}).values()}
+                        r = self._plan_media(s[kind + "_mode"], s[kind + "_src"], exts, kind, used)
                         if r:
                             e[kind], e[kind + "_name"] = r
                             changed = True
@@ -6584,7 +6628,8 @@ class App(tk.Tk):
         base = base_of_slot(s, t, src)
         if not base:
             return self.edit_session(s)
-        if any(r.partition(":")[2].startswith(slot_tag(t)) for r in children(s["id"])):
+        waiting = lambda r: r in RUNNING and RUNNING[r].s.get("_slot") and not RUNNING[r].bid
+        if any(r.partition(":")[2].startswith(slot_tag(t)) and not waiting(r) for r in children(s["id"])):
             return messagebox.showinfo("Info", f"Jam {t} sedang disiapkan / live. Stop dulu atau tunggu selesai, "
                                                "baru diedit.", parent=self)
         one = json.loads(json.dumps(s))
@@ -6604,6 +6649,9 @@ class App(tk.Tk):
             src = (sp.get(s["id"]) or {}).get("base") or {}
             gone = [x for x in old_times if base_of_slot(s, x, src) == base]
             fired = set(s.get("fired", []))
+            for r in children(s["id"]):      # belum jadi event: jangan dihitung sudah tayang
+                if waiting(r):
+                    fired.discard(f"{RUNNING[r].s['_slot'][2]} {RUNNING[r].s['_slot'][3]}")
             rest = [b for b in parse_times(s["start"])[0] if b != base]
             if not rest:
                 return
@@ -6680,7 +6728,9 @@ class App(tk.Tk):
             pass
         now = dt.datetime.now()
         self.clock_lbl.config(text=now.strftime("%H:%M:%S"))
-        self.date_lbl.config(text=date_id(now))
+        off = int(now.astimezone().utcoffset().total_seconds() // 60)
+        self.date_lbl.config(text=f"{date_id(now)}  \u00b7  jam PC UTC{'-' if off < 0 else '+'}"
+                                  f"{abs(off) // 60:02d}:{abs(off) % 60:02d}")
         if self.plan_dirty:
             self.plan_dirty = False
             try:
@@ -7033,8 +7083,8 @@ class App(tk.Tk):
                 log(f"Scheduler error: {e}")
             time.sleep(5)
 
-    def session_times(self, s):
-        """Jam tayang HARI INI untuk sesi s: jam mulai apa adanya, atau hasil acak (disimpan sehari penuh)."""
+    def session_times(self, s, day=None):
+        """Jam tayang tanggal `day` (default hari ini) untuk sesi s: jam mulai apa adanya, atau hasil acak (disimpan sehari penuh)."""
         base = parse_times(s["start"])[0]
         if not sess_randomized(s):
             return base
@@ -7042,14 +7092,20 @@ class App(tk.Tk):
             today = dt.datetime.now().strftime("%Y-%m-%d")
             sig = sess_sig(s)
             sp = self.conf.setdefault("sess_plan", {})
-            p = sp.get(s["id"])
-            if not p or p.get("date") != today or p.get("sig") != sig:
+            day = day or today
+            key = s["id"] if day == today else s["id"] + "#next"
+            ok = lambda x: bool(x and x.get("date") == day and x.get("sig") == sig)
+            p = sp.get(key)
+            if day == today and not ok(p) and ok(sp.get(s["id"] + "#next")):
+                p = sp[s["id"]] = sp.pop(s["id"] + "#next")      # jadwal "besok" kemarin = hari ini
+                self.save_conf()
+            if not ok(p):
                 src = {}
                 times = gen_session_times(s, src)
-                sp[s["id"]] = p = {"date": today, "sig": sig, "times": times,
+                sp[key] = p = {"date": day, "sig": sig, "times": times,
                                    "base": {t: src[t] for t in times if t in src}}
                 self.save_conf()
-                log(f"Jadwal acak hari ini: {len(times)} event -> " + (", ".join(times) or "(kosong)"), s["id"])
+                log(f"Jadwal acak {'hari ini' if day == today else 'besok'}: {len(times)} event -> " + (", ".join(times) or "(kosong)"), s["id"])
             return list(p["times"])
 
     def ensure_round_plan(self, acc, now):
@@ -7091,53 +7147,102 @@ class App(tk.Tk):
         return bool(p and p.get("date") == today and f"{s['id']}@{t}" in p.get("skip", [])
                     and get_chan(s["api"])["rounds"].get("on"))
 
+    def prep_seconds(self):
+        return max(0, min(180, to_int(self.conf.get("prep_minutes"), PREP_MINUTES))) * 60
+
+    def slot_sig(self, s):
+        f = session_fields(s)
+        f.pop("start")
+        return json.dumps(f, sort_keys=True, default=str)
+
+    def cancel_stale(self, now):
+        """Batalkan persiapan yang belum jadi event bila jadwal dimatikan / diubah, lalu jadwalkan ulang."""
+        for rid, r in list(RUNNING.items()):
+            slot = r.s.get("_slot")
+            if not slot or r.bid or r.stop_flag:
+                continue
+            kind, pid, date, t, sig = slot
+            if r.s.get("_sched_at", 0) - now.timestamp() <= EVENT_LEAD:
+                continue
+            if kind == "daily":
+                plan = (self.conf.get("plans") or {}).get(pid) or {}
+                if self.sched_on(pid) and get_chan(pid)["daily"]["on"] and t in plan.get("times", []):
+                    continue
+                if t in plan.get("done", []):
+                    plan["done"].remove(t)
+            else:
+                s = next((x for x in self.sessions if x["id"] == pid), None)
+                if s:
+                    day = dt.datetime.strptime(date, "%Y-%m-%d")
+                    if self.sched_on(s.get("api")) and not s.get("daily") and DAYS[day.weekday()] in s["days"] \
+                            and self.slot_sig(s) == sig and t in self.session_times(s, date) \
+                            and not (date == now.strftime("%Y-%m-%d") and self.round_skipped(s, t)):
+                        continue
+                    s["fired"] = [k for k in s.get("fired", []) if k != f"{date} {t}"]
+                    self.save_data()
+            r.requeue = True
+            r.stop()
+
     def tick_weekly(self, now):
         if not hasattr(self, "_off_warned"):
             self._off_warned = {}
         today = now.strftime("%Y-%m-%d")
-        hhmm = now.strftime("%H:%M")
+        lead = self.prep_seconds()
         for acc in {s.get("api") for s in self.sessions}:
             try:
                 self.ensure_round_plan(acc, now)
             except Exception as ex:
                 log(f"Rencana putaran gagal: {ex}")
+        self.cancel_stale(now)
+        # hari ini, dan besok bila jam persiapannya sudah melewati tengah malam
+        days = [now] + ([now + dt.timedelta(seconds=lead)] if (now + dt.timedelta(seconds=lead)).date() != now.date()
+                        else [])
         for s in list(self.sessions):
             if s.get("daily"):
                 continue  # waktunya diatur Mode Acak Harian
-            if DAYS[now.weekday()] not in s["days"] or hhmm not in self.session_times(s):
-                continue
-            if not self.sched_on(s.get("api")):
-                k = f"{today} {hhmm}"
-                if k not in self._off_warned.setdefault(s["id"], set()):
-                    self._off_warned[s["id"]].add(k)
-                    log(f"Jadwal {hhmm} DILEWATI: jadwal channel [{chan_name(s.get('api'))}] belum diaktifkan - "
-                        "tekan tombol Aktifkan Jadwal", s["id"])
-                continue  # jadwal channel ini belum diaktifkan
-            key = f"{today} {hhmm}"
-            fired = [k for k in s.get("fired", []) if k.startswith(today)]
-            if key in fired:
-                continue
-            if self.round_skipped(s, hhmm):
-                continue      # jadwal ini tidak terpilih di putaran hari ini
-            try:
-                self.build_slot_plan()
-            except Exception:
-                pass
-            s["fired"] = fired + [key]
-            s["last_run"] = today
-            self.save_data()
-            log(f"Jadwal {hhmm} tiba, memulai sesi", s["id"])
-            copies = max(1, to_int(s.get("copies"), 1))
-            extra = {"_title": self.slot_title(s, hhmm, today)} if copies == 1 else {}
-            extra["_sched_at"] = now.replace(second=0, microsecond=0).timestamp()
-            if copies == 1:
-                try:
-                    self.build_slot_plan()
-                    pe = self.slot_entry(s, hhmm) or {}
-                    extra.update({"_key": pe.get("key"), "_video_pick": pe.get("video"), "_thumb_pick": pe.get("thumb")})
-                except Exception as ex:
-                    log(f"Rencana acak dilewati: {ex}")
-            launch_many(s, tag=slot_tag(hhmm), extra=extra)
+            for day in days:
+                date = day.strftime("%Y-%m-%d")
+                if DAYS[day.weekday()] not in s["days"]:
+                    continue
+                if date != today and get_chan(s["api"])["rounds"].get("on"):
+                    continue  # putaran harian baru disusun setelah ganti hari
+                for hhmm in self.session_times(s, date):
+                    at = dt.datetime.strptime(f"{date} {hhmm}", "%Y-%m-%d %H:%M")
+                    if -60 < (at - now).total_seconds() <= lead:
+                        self.start_slot(s, date, hhmm, at, now)
+
+    def start_slot(self, s, date, hhmm, at, now):
+        key = f"{date} {hhmm}"
+        if key in s.get("fired", []):
+            return
+        if not self.sched_on(s.get("api")):
+            if (at - now).total_seconds() <= 0 and key not in self._off_warned.setdefault(s["id"], set()):
+                self._off_warned[s["id"]].add(key)
+                log(f"Jadwal {hhmm} DILEWATI: jadwal channel [{chan_name(s.get('api'))}] belum diaktifkan - "
+                    "tekan tombol Aktifkan Jadwal", s["id"])
+            return
+        today = now.strftime("%Y-%m-%d")
+        if date == today and self.round_skipped(s, hhmm):
+            return      # jadwal ini tidak terpilih di putaran hari ini
+        rid = f"{s['id']}:{slot_tag(hhmm)}"
+        if any(r == rid or r.startswith(rid + "x") for r in list(RUNNING)):
+            return      # live di jam ini masih berjalan / sedang dibatalkan, dicek lagi nanti
+        try:
+            self.build_slot_plan()
+        except Exception as ex:
+            log(f"Rencana acak dilewati: {ex}")
+        s["fired"] = [k for k in s.get("fired", []) if k[:10] >= today] + [key]
+        s["last_run"] = today
+        self.save_data()
+        log(f"Jadwal {hhmm}: mulai disiapkan, live dimulai tepat pukul {hhmm}", s["id"])
+        copies = max(1, to_int(s.get("copies"), 1))
+        extra = {"_title": self.slot_title(s, hhmm, date)} if copies == 1 else {}
+        extra["_sched_at"] = at.timestamp()
+        extra["_slot"] = ("week", s["id"], date, hhmm, self.slot_sig(s))
+        if copies == 1 and date == today:
+            pe = self.slot_entry(s, hhmm) or {}
+            extra.update({"_key": pe.get("key"), "_video_pick": pe.get("video"), "_thumb_pick": pe.get("thumb")})
+        launch_many(s, tag=slot_tag(hhmm), extra=extra)
 
     def tick_daily(self, acc, now):
         d = get_chan(acc)["daily"]
@@ -7157,7 +7262,7 @@ class App(tk.Tk):
                 continue
             hh, mm = int(t[:2]), int(t[3:])
             late = (now - now.replace(hour=hh, minute=mm, second=0, microsecond=0)).total_seconds()
-            if 0 <= late < 120:
+            if -self.prep_seconds() <= late < 120:
                 plan["done"].append(t)
                 self.save_conf()
                 self.fire_daily(acc, t)
@@ -7180,7 +7285,9 @@ class App(tk.Tk):
                        "(Pengaturan Channel > Mode Acak Harian) atau centang 'Ikut Mode Acak Harian' di sebuah sesi")
         log(f"Acak harian {t}: memulai live", s["id"])
         at = dt.datetime.now().replace(hour=int(t[:2]), minute=int(t[3:5]), second=0, microsecond=0).timestamp()
-        launch_many(s, tag=t.replace(":", "") + uuid.uuid4().hex[:3], extra={"_sched_at": at})
+        date = dt.datetime.now().strftime("%Y-%m-%d")
+        launch_many(s, tag=t.replace(":", "") + uuid.uuid4().hex[:3],
+                    extra={"_sched_at": at, "_slot": ("daily", acc, date, t, "")})
 
     def eternal_session(self, acc):
         """Susun sesi live abadi; field yang kosong mengikuti sesi pertama channel (akun) ini."""
