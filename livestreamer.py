@@ -1,7 +1,10 @@
 ﻿#!/usr/bin/env python3
 """
-LiveStreamer 1.0.24 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.25 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 1.0.25:
+- Pengaturan Channel: tab Live Abadi & Konten Live bisa digulir, 'Deskripsi per negara' tidak terpotong lagi.
 
 Baru di 1.0.24:
 - 1 jam jadwal = 1 live: 'Live Sekarang' tidak lagi menambah live kedua di jam yang sama, dan jadwal
@@ -566,7 +569,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.24"
+APP_NAME = "LiveStreamer 1.0.25"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -4688,14 +4691,15 @@ class ChannelDialog(tk.Toplevel):
         bf.grid(row=r, column=0, columnspan=3, sticky="w", **pad)
         ttk.Button(bf, text="Pratinjau jadwal (contoh 1 hari)", command=self.preview_daily).pack(side="left")
 
-        kp = ttk.Frame(sub, padding=6)
-        sub.add(kp, text="Konten Live (Judul, Deskripsi, Thumbnail, Translate)")
-        self.cf = ContentForm(kp, self.api, dd)
+        sc_kp = ScrollFrame(sub, pad=(6, 6))
+        sub.add(sc_kp, text="Konten Live (Judul, Deskripsi, Thumbnail, Translate)")
+        self.cf = ContentForm(sc_kp.body, self.api, dd)
         self.cf.pack(fill="both", expand=True)
 
         # ---- tab 3: live abadi
-        t3 = ttk.Frame(nb, padding=8)
-        nb.add(t3, text="Live Abadi")
+        sc_t3 = ScrollFrame(nb, pad=(8, 8))
+        nb.add(sc_t3, text="Live Abadi")
+        t3 = sc_t3.body
         t3.columnconfigure(2, weight=1)
         self.e_on = tk.BooleanVar(value=bool(ee["on"]))
         self.e_vm = tk.StringVar(value=ee["video_mode"])
@@ -4795,6 +4799,11 @@ class ChannelDialog(tk.Toplevel):
         nb.select(tab)
         ttk.Button(bar, text="Simpan", style="Accent.TButton", command=self.save).pack(side="right")
         ttk.Button(bar, text="Batal", command=self.destroy).pack(side="right", padx=(0, 8))
+        # area gulir: setinggi isinya, tapi tidak melebihi layar (sisanya digulir)
+        self.update_idletasks()
+        for sc, used in ((sc_kp, 420), (sc_t3, 240)):
+            sc.canvas.config(width=min(sc.body.winfo_reqwidth(), self.winfo_screenwidth() - 140),
+                             height=max(200, min(sc.body.winfo_reqheight(), self.winfo_screenheight() - used)))
         fit_dialog(self)
         self.wait_window()
 
