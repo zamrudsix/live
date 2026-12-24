@@ -1,7 +1,12 @@
 ﻿#!/usr/bin/env python3
 """
-LiveStreamer 1.0.23 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.24 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 1.0.24:
+- 1 jam jadwal = 1 live: 'Live Sekarang' tidak lagi menambah live kedua di jam yang sama, dan jadwal
+  tidak menyalakan lagi jam yang sudah dimulai manual.
+- Panel SEDANG LIVE menampilkan jam jadwal dan judul yang benar-benar dipakai.
 
 Baru di 1.0.23:
 - Jam tayang tepat: media disiapkan 15 menit sebelum jadwal (config "prep_minutes"), event YouTube & stream
@@ -561,7 +566,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.23"
+APP_NAME = "LiveStreamer 1.0.24"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -3115,6 +3120,7 @@ class Runner:
         self.tr_data = None         # (bahasa asli YouTube, {kode: {title, description}})
         self.tr_ready = threading.Event()
         self.time_up = False        # diakhiri oleh pengatur extend
+        self.title = ""
         self.requeue = False        # persiapan dibatalkan karena jadwal / pengaturan berubah
         self.done = threading.Event()
 
@@ -3158,7 +3164,7 @@ class Runner:
         hhmm = dt.datetime.fromtimestamp(at).strftime("%H:%M")
         log(f"Belum waktunya live: persiapan selesai, event YouTube baru dibuat pukul {hhmm}", sid)
         ui_q.put((sid, f"Menunggu jadwal {hhmm}", None))
-        while time.time() < go:
+        while self.s.get("_sched_at") and time.time() < go:      # _sched_at dikosongkan = mulai sekarang
             if self.stop_flag:
                 raise RuntimeError("Dibatalkan")
             time.sleep(1)
@@ -3444,6 +3450,7 @@ class Runner:
             title = pick_title(s)
             desc = spin(s["desc"])[:4900]
             tags = build_tags(s["tags"])
+            self.title = title
             log(f"Judul: {title}", sid)
             log(f"Video: {urllib.parse.unquote(os.path.basename(video))}", sid)
             codecs = probe_codecs(video)
@@ -5780,7 +5787,10 @@ class App(tk.Tk):
                 continue
             ss = r.s
             lines = (ss.get("title_src") or "").splitlines()
-            title = ss.get("_title") or (lines[0] if lines else "") or "Live Stream"
+            title = r.title or ss.get("_title") or (lines[0] if lines else "") or "Live Stream"
+            jam = re.match(r"(\d\d)(\d\d)", rid.partition(":")[2])
+            if jam:
+                title = f"{jam[1]}:{jam[2]}  {title}"
             key = self.keys.get(rid, "") or ""
             rows[rid] = (chan_name(ss.get("api")) if ss.get("api") else "-", title,
                          ("\u2026" + key[-4:]) if key else "-",
@@ -6947,6 +6957,42 @@ class App(tk.Tk):
                                 "\n\nTidak ada live yang dimulai sekarang. Live mulai otomatis di jam-jam di atas "
                                 "selama aplikasi tetap terbuka.", parent=self)
 
+    def use_running_slot(self, sid, t):
+        """True bila jam t sudah punya live (jadi tidak boleh dibuat lagi). Yang masih menunggu jamnya
+        bisa dipercepat."""
+        rids = [r for r in children(sid) if r.partition(":")[2].startswith(slot_tag(t)) and r in RUNNING]
+        if not rids:
+            return False
+        waiting = [RUNNING[r] for r in rids if RUNNING[r].s.get("_sched_at", 0) - EVENT_LEAD > time.time()
+                   and not RUNNING[r].bid]
+        if not waiting:
+            messagebox.showinfo("Sudah jalan", f"Jam {t} sudah punya live. 1 jam = 1 live.", parent=self)
+        elif messagebox.askyesno("Sudah disiapkan", f"Live jam {t} sudah disiapkan dan akan mulai pukul {t}.\n\n"
+                                 "Mulai SEKARANG saja (tanpa membuat live kedua)?", parent=self):
+            for r in waiting:
+                r.s["_sched_at"] = 0
+            log(f"Jam {t} dimulai sekarang (manual)", sid)
+        return True
+
+    def live_now_slot(self, s, t):
+        if self.use_running_slot(s["id"], t):
+            return
+        ex = self.future_slot_extra(t)
+        if ex is None:
+            return
+        now = dt.datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        key = f"{today} {t}"
+        if max(1, to_int(s.get("copies"), 1)) == 1:
+            pe = self.slot_entry(s, t) or {}
+            ex.update({"_title": self.slot_title(s, t, today), "_key": pe.get("key"),
+                       "_video_pick": pe.get("video"), "_thumb_pick": pe.get("thumb")})
+        if key not in s.get("fired", []):
+            s["fired"] = [k for k in s.get("fired", []) if k[:10] >= today] + [key]   # jadwal tidak mengulang
+            self.save_data()
+        log(f"Live Sekarang (manual) untuk jam {t}", s["id"])
+        return launch_many(s, tag=slot_tag(t), extra=ex)
+
     def live_now(self):
         """Live LANGSUNG sekarang untuk baris terpilih (bukan menunggu jadwal) - minta konfirmasi dulu."""
         if not self.tree.selection():
@@ -6960,11 +7006,20 @@ class App(tk.Tk):
     def _live_now_impl(self):
         dm = self.sel_daily()
         if dm:
-            ex = self.future_slot_extra(dm[1]) if dm[1] else {}
+            s = self.daily_session(dm[0], self.daily_base(dm[0]))
+            if not dm[1]:
+                return launch_many(s, tag="nowm" + uuid.uuid4().hex[:2])
+            if self.use_running_slot(s["id"], dm[1]):
+                return
+            ex = self.future_slot_extra(dm[1])
             if ex is None:
                 return
-            s = self.daily_session(dm[0], self.daily_base(dm[0]))
-            return launch_many(s, tag=(slot_tag(dm[1]) if dm[1] else "now") + "m" + uuid.uuid4().hex[:2], extra=ex or None)
+            plan = (self.conf.get("plans") or {}).get(dm[0]) or {}
+            if dm[1] in plan.get("times", []) and dm[1] not in plan.get("done", []):
+                plan.setdefault("done", []).append(dm[1])     # jadwal tidak menyalakan jam ini lagi
+                self.save_conf()
+            log(f"Live Sekarang (manual) untuk jam {dm[1]}", s["id"])
+            return launch_many(s, tag=slot_tag(dm[1]), extra=ex or None)
         et = self.sel_eternal()
         if et and not get_chan(et[1])["eternal"]["on"]:
             return messagebox.showinfo("Info", "Live Abadi belum diaktifkan. Klik Edit / klik 2x baris ini, lalu centang 'Live abadi'.")
@@ -6980,10 +7035,7 @@ class App(tk.Tk):
         if s:
             t = self.sel_slot()
             if t:
-                ex = self.future_slot_extra(t)
-                if ex is None:
-                    return
-                return launch_many(s, tag=slot_tag(t) + "m" + uuid.uuid4().hex[:2], extra=ex or None)
+                return self.live_now_slot(s, t)
             if children(s["id"]):
                 return log("Sesi masih berjalan", s["id"])
             launch_many(s)
