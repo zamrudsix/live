@@ -31,6 +31,10 @@ jobs:
           --collect-data googleapiclient
           livestreamer.py
 
+      - name: Masukkan ffmpeg ke dalam installer
+        shell: powershell
+        run: .\install-ffmpeg.ps1 -Dest "$PWD\dist\LiveStreamer"
+
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
 
