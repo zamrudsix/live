@@ -1,7 +1,11 @@
 ﻿#!/usr/bin/env python3
 """
-LiveStreamer 1.0.26 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.27 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 1.0.27:
+- Aktifkan Jadwal / Stop Jadwal / Stop Live / Stop All membuka daftar centang channel: bisa satu, beberapa,
+  atau semua. Klik kanan baris judul channel = aksi untuk channel itu saja. Judul channel menampilkan ON/OFF.
 
 Baru di 1.0.26:
 - ffmpeg & ffprobe sudah ada di dalam installer, tidak diunduh lagi saat pasang.
@@ -572,7 +576,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.26"
+APP_NAME = "LiveStreamer 1.0.27"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -5519,12 +5523,12 @@ class App(tk.Tk):
             + ("berjalan sesuai jam" if on else "dihentikan (live yang sedang tayang dibiarkan sampai habis)"))
         self.refresh()
 
-    def off_sched(self):
-        """Klik kanan > Nonaktifkan Jadwal."""
-        accs = self.arm_targets()
-        if not accs:
-            return messagebox.showinfo("Info", "Pilih baris jadwal (atau channel di sidebar) dulu")
-        for acc in accs:
+    def off_sched(self, accs=None):
+        """Tombol 'Stop Jadwal': jadwal channel terpilih berhenti, live yang sedang tayang dibiarkan."""
+        if accs is None:
+            accs = self.pick_channels("Stop Jadwal", "Stop Jadwal",
+                                      "Jadwal channel yang dicentang dimatikan. Live yang sedang tayang tetap jalan.")
+        for acc in accs or []:
             if self.sched_on(acc):
                 self.set_sched(acc, False)
 
@@ -5669,9 +5673,7 @@ class App(tk.Tk):
         for text, cmd, sty in [("Edit", self.edit, "Tool"), ("Duplikasi", self.dup, "Tool"),
                                ("Hapus", self.delete, "ToolDanger")]:
             ttk.Button(tb, text=text, command=cmd, style=f"{sty}.TButton").pack(side="left", padx=1)
-        ttk.Separator(tb, orient="vertical").pack(side="left", fill="y", padx=10, pady=4)
-        ttk.Button(tb, text="\u25b6  Aktifkan Jadwal", command=self.start_now, style="Tool.TButton").pack(side="left", padx=1)
-        ttk.Button(tb, text="\u25a0  Stop Live", command=self.stop, style="Tool.TButton").pack(side="left", padx=1)
+        tb2 = ttk.Frame(main)
         # filter channel: pilih 1 channel supaya tabel hanya menampilkan jadwal channel itu
         self.chan_filter = tk.StringVar(value=ALL_CH)
         self._seen = set()
@@ -5679,6 +5681,13 @@ class App(tk.Tk):
         self.filter_cb.pack(side="right")
         ttk.Label(tb, text="\u25bd  Channel", style="Muted.TLabel", font=F(9, True)).pack(side="right", padx=(0, 6))
         self.filter_cb.bind("<<ComboboxSelected>>", lambda e: (self.filter_cb.selection_clear(), self.refresh()))
+
+        tb2.pack(fill="x", pady=(0, 10), after=tb)
+        for text, cmd, sty in [("\u25b6  Aktifkan Jadwal", self.start_now, "Tool"),
+                               ("\u2759\u2759  Stop Jadwal", self.off_sched, "Tool"),
+                               ("\u25a0  Stop Live", self.stop, "Tool"),
+                               ("\u2716  Stop All", self.stop_everything, "ToolDanger")]:
+            ttk.Button(tb2, text=text, command=cmd, style=f"{sty}.TButton").pack(side="left", padx=(0, 2))
 
         # --- status bawah
         sbar = ttk.Frame(main)
@@ -6538,6 +6547,10 @@ class App(tk.Tk):
             opened = self.tree.item(g, "open")
             name = g[4:]
             parts = [f"{len(kids)} jadwal"]
+            accs = self.group_accounts(g)
+            if accs:
+                n_on = sum(1 for a in accs if self.sched_on(a))
+                parts.append("\u25cf ON" if n_on == len(accs) else "\u25cb OFF" if not n_on else "sebagian")
             if live:
                 parts.append(f"{live} live")
             if err:
@@ -6784,6 +6797,8 @@ class App(tk.Tk):
 
     def tree_menu(self, e):
         iid = self.tree.identify_row(e.y)
+        if iid.startswith("grp:"):
+            return self.channel_menu(e, iid)
         if iid and iid not in self.tree.selection():
             self.tree.selection_set(iid)
         self.tree.focus_set()
@@ -6801,6 +6816,21 @@ class App(tk.Tk):
         m.add_command(label="Stop Live", state=st, command=self.stop)
         m.add_separator()
         m.add_command(label="Pilih Semua (Ctrl+A)", command=self.select_all)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def channel_menu(self, e, g):
+        """Klik kanan judul channel -> aksi untuk channel itu saja."""
+        accs = self.group_accounts(g)
+        if not accs:
+            return
+        nm = ", ".join(chan_name(a) for a in accs)
+        m = tk.Menu(self, tearoff=0)
+        for text, cmd in [("Aktifkan Jadwal", self.start_now), ("Stop Jadwal", self.off_sched),
+                          ("Stop Live", self.stop_channels), ("Stop All", self.stop_everything)]:
+            m.add_command(label=f"{text} [{nm}]", command=lambda cmd=cmd: cmd(accs))
         try:
             m.tk_popup(e.x_root, e.y_root)
         finally:
@@ -6888,25 +6918,115 @@ class App(tk.Tk):
         s = next((x for x in self.sessions if x["id"] == iid.split("@")[0]), None)
         return s.get("api") if s else None
 
-    def arm_targets(self):
-        """Channel yang dituju tombol Aktifkan Jadwal: channel baris terpilih; kalau tak ada, channel
-        yang difilter; kalau tak ada juga (Semua channel), SEMUA channel."""
+    def group_accounts(self, g):
+        """Channel milik baris-baris di bawah judul grup `g`."""
+        accs = []
+        for iid in self.tree.get_children(g):
+            a = self.row_account(iid)
+            if a and a not in accs:
+                accs.append(a)
+        return accs
+
+    def context_accounts(self):
+        """Channel yang dicentang otomatis di dialog: dari baris terpilih, kalau tak ada dari filter
+        Channel. 'Semua channel' tanpa baris terpilih -> tidak ada (harus dipilih sendiri)."""
         accs = []
         for iid in self.tree.selection():
             a = self.row_account(iid)
             if a and a not in accs:
                 accs.append(a)
-        if accs:
+        if accs or self.chan_filter.get() == ALL_CH:
             return accs
-        flt = self.chan_filter.get()
-        if flt and flt != ALL_CH:
-            a = next((x for x in self.conf["accounts"] if chan_name(x) == flt or chan_name(x)[:16] == flt), None)
-            if not a:
-                s = next((x for x in self.sessions if x.get("channel") == flt and x.get("api")), None)
-                a = s.get("api") if s else None
-            if a:
-                return [a]
-        return list(self.conf["accounts"])      # filter 'Semua channel' & tanpa baris terpilih -> SEMUA channel
+        for g in self.tree.get_children():
+            accs += [a for a in self.group_accounts(g) if a not in accs]
+        return accs
+
+    def channel_live_count(self, acc):
+        return sum(1 for r in list(RUNNING.values()) if r.s.get("api") == acc and not self.is_waiting(r))
+
+    def pick_channels(self, title, ok_text, info):
+        """Dialog centang channel. Return list channel yang dipilih, atau None bila batal."""
+        accs = list(self.conf["accounts"])
+        if not accs:
+            messagebox.showinfo("Info", "Belum ada channel", parent=self)
+            return None
+        preset = self.context_accounts()
+        win = tk.Toplevel(self)
+        win.title(title)
+        win.transient(self)
+        win.resizable(False, False)
+        box = ttk.Frame(win, padding=16)
+        box.pack(fill="both", expand=True)
+        ttk.Label(box, text=info, wraplength=360, justify="left").pack(anchor="w", pady=(0, 10))
+        picks, result = {}, {"v": None}
+        for a in accs:
+            picks[a] = tk.BooleanVar(win, value=a in preset)
+            ttk.Checkbutton(box, variable=picks[a],
+                            text=f"{chan_name(a)}   (jadwal {'ON' if self.sched_on(a) else 'OFF'}, "
+                                 f"{self.channel_live_count(a)} live)").pack(anchor="w", pady=2)
+
+        def mark(v):
+            for var in picks.values():
+                var.set(v)
+
+        def done():
+            chosen = [a for a in accs if picks[a].get()]
+            if not chosen:
+                return messagebox.showinfo("Info", "Centang minimal 1 channel", parent=win)
+            result["v"] = chosen
+            win.destroy()
+
+        top = ttk.Frame(box)
+        top.pack(fill="x", pady=(10, 0))
+        ttk.Button(top, text="Pilih semua", command=lambda: mark(True)).pack(side="left")
+        ttk.Button(top, text="Kosongkan", command=lambda: mark(False)).pack(side="left", padx=6)
+        bot = ttk.Frame(box)
+        bot.pack(fill="x", pady=(12, 0))
+        ttk.Button(bot, text=ok_text, style="Accent.TButton", command=done).pack(side="right")
+        ttk.Button(bot, text="Batal", command=win.destroy).pack(side="right", padx=6)
+        win.bind("<Escape>", lambda e: win.destroy())
+        center_window(win)
+        win.grab_set()
+        self.wait_window(win)
+        return result["v"]
+
+    @staticmethod
+    def is_waiting(r):
+        """True bila live masih menunggu jamnya (event YouTube belum dibuat)."""
+        return not r.bid and r.s.get("_sched_at", 0) - EVENT_LEAD > time.time()
+
+    def stop_channels(self, accs, everything=False):
+        """Hentikan live milik channel `accs` saja.
+        everything=False (Stop Live): hanya yang sedang tayang / disiapkan, antrean jadwal tetap.
+        everything=True  (Stop All) : jadwal & Live Abadi channel itu juga dimatikan."""
+        for acc in accs:
+            if everything:
+                if self.sched_on(acc):
+                    self.set_sched(acc, False)
+                if self.auto_on(acc):
+                    self.set_auto(acc, False)
+            elif self.auto_on(acc) and get_chan(acc)["eternal"]["on"]:
+                PAUSED.add("ET-" + chan_aid(acc))      # supaya tidak langsung menyala lagi
+            n = 0
+            for r in list(RUNNING.values()):
+                if r.s.get("api") != acc:
+                    continue
+                # antrean jadwal yang belum jadi event dibatalkan oleh scheduler (cancel_stale),
+                # sehingga bisa jalan lagi kalau jadwal diaktifkan kembali sebelum jamnya
+                if self.is_waiting(r) and (not everything or r.s.get("_slot")):
+                    continue
+                r.stop()
+                n += 1
+            log(f"{'Stop All' if everything else 'Stop Live'} [{chan_name(acc)}]: {n} live dihentikan")
+        self.refresh()
+
+    def stop_everything(self, accs=None):
+        if accs is None:
+            accs = self.pick_channels("Stop All", "Stop All",
+                                      "Untuk channel yang dicentang: semua live dihentikan, jadwal dan "
+                                      "Live Abadi dimatikan. Channel lain tidak terpengaruh.")
+        if accs:
+            self.stop_channels(accs, everything=True)
 
     def upcoming_times(self, acc, limit=8):
         """Jam live otomatis berikutnya untuk channel `acc` (jadwal mingguan + rencana acak harian hari ini)."""
@@ -6940,12 +7060,14 @@ class App(tk.Tk):
                         out.add(at)
         return sorted(out)[:limit]
 
-    def start_now(self):
+    def start_now(self, accs=None):
         """Tombol 'Aktifkan Jadwal': memastikan jadwal channel berjalan sesuai jam yang diatur.
         TIDAK memulai live sekarang - live baru mulai saat jam jadwalnya tiba."""
-        accs = self.arm_targets()
+        if accs is None:
+            accs = self.pick_channels("Aktifkan Jadwal", "Aktifkan",
+                                      "Centang channel yang mau live sesuai jam. Yang tidak dicentang tidak diubah.")
         if not accs:
-            return messagebox.showinfo("Info", "Pilih baris jadwal (atau channel di sidebar) dulu")
+            return
         now = dt.datetime.now()
         report = []
         for acc in accs:
@@ -7053,6 +7175,14 @@ class App(tk.Tk):
             launch_many(s)
 
     def stop(self):
+        """Tombol 'Stop Live': baris terpilih saja; kalau tak ada baris terpilih, pilih channel."""
+        if not self.tree.selection():
+            accs = self.pick_channels("Stop Live", "Stop Live",
+                                      "Hentikan live yang sedang tayang di channel yang dicentang. "
+                                      "Jadwalnya tetap aktif.")
+            if accs:
+                self.stop_channels(accs)
+            return
         dm = self.sel_daily()
         if dm:
             sid = "DL-" + chan_aid(dm[0])
