@@ -1,7 +1,13 @@
 ﻿#!/usr/bin/env python3
 """
-LiveStreamer 1.0.29 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.30 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 1.0.30:
+- Potong awal video acak (Sesi Stream & Mode Acak Harian): centang, isi Min-Maks detik. Tiap live video
+  dimulai dari detik acak di rentang itu (tidak berulang sebelum semua pilihan terpakai) dan, bila
+  'Selesai saat video habis' dicentang, live berakhir di ujung video. File master tidak diubah.
+  'Tetap full durasi' = bagian depan yang dilewati dipindah ke belakang (panjang video tetap sama).
 
 Baru di 1.0.29:
 - Build: ffmpeg & ffprobe benar-benar dimasukkan ke installer (.github/workflows/release.yml).
@@ -579,7 +585,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.29"
+APP_NAME = "LiveStreamer 1.0.30"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -1275,6 +1281,9 @@ def new_session():
         "min_ev": 0, "max_ev": 0, "shift": 0, "per_hour": 1, "jitter": 0,   # acak jadwal per sesi
         "vertical": "",                                   # "" asli, "crop" = vertikal 9:16
         "ext_on": False, "ext_minutes": 10, "ext_min_viewers": 2, "ext_rounds": 2,   # extend otomatis
+        "trim_on": False, "trim_min": 10, "trim_max": 20,  # potong awal video: mulai di detik acak Min..Maks
+        "trim_stop": True, "trim_exact": False,            # selesai saat video habis / tepat per detik (encode)
+        "trim_full": False,                                # bagian depan dipindah ke belakang (durasi utuh)
     }
 
 
@@ -1300,6 +1309,7 @@ def default_chan():
                   "c_tags": "", "c_privacy": FOLLOW, "c_dur_on": False, "c_hours": 1, "c_minutes": 0,
                   "c_nonstop": False, "c_copies": 0,
                   "c_hours_max": 0, "c_minutes_max": 0, "c_end_early_min": 0, "c_end_early": 0,
+                  "c_trim_on": False, "c_trim_min": 10, "c_trim_max": 20, "c_trim_stop": True, "c_trim_exact": False, "c_trim_full": False,
                   "tr_on": False, "tr_src": "id", "tr_langs": [], "tr_title": "", "tr_desc": ""},
         "eternal": {"on": False, "title": "", "desc": "", "tr_on": False, "tr_src": "id", "tr_langs": [],
                     "tr_title": "", "tr_desc": "",
@@ -1708,6 +1718,8 @@ def session_fields(d):
     for k in ("title_src", "desc", "tr_title", "tr_desc", "video_src", "thumb_src"):
         out[k] = str(out[k] or "").replace("\r\n", "\n").strip()
     out["vertical"] = bool(out["vertical"])
+    for k in ("trim_on", "trim_stop", "trim_exact", "trim_full"):
+        out[k] = bool(out[k])
     out["days"] = sorted(out["days"])
     out["start"] = parse_times(out["start"])[0]
     out["tr_langs"] = sorted(out["tr_langs"] or [])
@@ -2873,8 +2885,15 @@ def calc_duration(s, sid=None):
 
 
 def dur_label(v):
+    cut = ""
+    if v.get("trim_on") and trim_range(v)[1]:
+        lo, hi = trim_range(v)
+        mark = "\u21bb" if v.get("trim_full") else "\u2702"
+        cut = f" {mark}{lo}-{hi}d" if hi > lo else f" {mark}{lo}d"
     if v.get("nonstop"):
-        return "nonstop"
+        return "nonstop" + cut
+    if cut and v.get("trim_stop"):
+        return "video habis" + cut
     t = f"{v.get('hours', 0)}j {v.get('minutes', 0)}m"
     if to_int(v.get("hours_max"), 0) * 60 + to_int(v.get("minutes_max"), 0) > \
             to_int(v.get("hours"), 0) * 60 + to_int(v.get("minutes"), 0):
@@ -2882,7 +2901,7 @@ def dur_label(v):
     if to_int(v.get("end_early"), 0):
         e_lo = min(to_int(v.get("end_early_min"), 0), to_int(v["end_early"], 0))
         t += f" -{e_lo}-{v['end_early']}m" if e_lo else f" -{v['end_early']}m"
-    return t
+    return t + cut
 
 
 def resolve_media(s, kind, exts):
@@ -2891,6 +2910,142 @@ def resolve_media(s, kind, exts):
         return drive_fetch(s["api"], mode, src, exts, s["id"],
                            direct=(DRIVE_DIRECT and kind == "video"), pick=s.get("_" + kind + "_pick"))
     return pick_file(mode, src, exts, bag=True, pick=s.get("_" + kind + "_pick"))
+
+
+# ----------------------------------------------------------------- potong awal video
+def trim_range(s):
+    """(min, maks) detik potong awal; Maks kosong / lebih kecil dari Min = tetap sebesar Min."""
+    lo = max(0, to_int(s.get("trim_min"), 0))
+    return lo, max(lo, to_int(s.get("trim_max"), 0))
+
+
+def _keyframes(video, until):
+    """Waktu keyframe (detik, dihitung dari awal file) sampai kira-kira detik `until`."""
+    name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+    probe = os.path.join(BASE_DIR, name)
+    if not os.path.isfile(probe):
+        probe = shutil.which("ffprobe")
+    if not probe:
+        return []
+    try:
+        out = subprocess.run(
+            [probe, "-v", "error", "-select_streams", "v:0", "-read_intervals", f"%+{until}",
+             "-show_entries", "packet=pts_time,flags:format=start_time", "-of", "json", video],
+            capture_output=True, text=True, timeout=300,
+            creationflags=0x08000000 if os.name == "nt" else 0).stdout
+        j = json.loads(out)
+        t0 = float(j.get("format", {}).get("start_time") or 0)
+        return sorted(float(p["pts_time"]) - t0 for p in j.get("packets", [])
+                      if "K" in p.get("flags", "") and p.get("pts_time") not in (None, "N/A"))
+    except Exception:
+        return []
+
+
+def _run_ffmpeg(cmd, errf, stopped=None):
+    """Jalankan ffmpeg sampai selesai (bisa dibatalkan). Return "" bila sukses, selain itu pesan errornya."""
+    try:
+        with open(errf, "w", encoding="utf-8") as fh:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=fh,
+                                    creationflags=0x08000000 if os.name == "nt" else 0)
+            while proc.poll() is None:
+                if stopped and stopped():
+                    proc.kill()
+                    proc.wait()
+                    break
+                time.sleep(0.2)
+        with open(errf, encoding="utf-8", errors="replace") as fh:
+            err = " | ".join(fh.read().strip().splitlines()[-3:])
+        return "" if proc.returncode == 0 else (err or f"kode {proc.returncode}")
+    finally:
+        try:
+            os.remove(errf)
+        except OSError:
+            pass
+
+
+def trim_video(video, s, sid=None, stopped=None):
+    """Salinan `video` yang dimulai dari detik acak Min..Maks. Return (path, durasi detik), atau None bila
+    tidak bisa dipotong (live tetap jalan memakai video utuh). File master tidak diubah."""
+    lo, hi = trim_range(s)
+    if hi <= 0:
+        return None
+    ffmpeg = find_ffmpeg()
+    dur = _probe_video(video)[3]
+    if not dur:
+        log("Potong awal dilewati: durasi video tidak terbaca (ffprobe)", sid)
+        return None
+    if lo > dur - 10:
+        log(f"Potong awal dilewati: video hanya {int(dur)} detik, Min potong {lo} detik", sid)
+        return None
+    hi = min(hi, int(dur) - 10)
+    is_url = video.startswith("http://")
+    ident = _CACHE_OF_URL.get(video, video) if is_url else os.path.abspath(video)
+    bag = f"TRIM|{ident}|{lo}-{hi}"
+    exact = bool(s.get("trim_exact"))
+    if not exact:
+        # tanpa encode: potongan hanya bisa dimulai di keyframe
+        inside = [round(k, 3) for k in _keyframes(video, hi + 60) if lo - 0.05 <= k <= hi + 0.05]
+        if len(inside) >= (2 if hi > lo else 1):
+            start = bag_pick(bag + "|kf", inside)
+            codec = ["-c", "copy"]
+        else:       # keyframe terlalu jarang: detiknya tidak akan sesuai / tidak berubah-ubah
+            exact = True
+            log(f"Potong awal: keyframe di detik {lo}-{hi} terlalu jarang, otomatis encode tepat per detik", sid)
+    if exact:
+        start = bag_pick(bag, range(lo, hi + 1))
+        codec = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "8000k", "-bufsize", "16000k",
+                 "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*2)",
+                 "-c:a", "aac", "-b:a", "128k", "-ar", "44100"]
+
+    full = bool(s.get("trim_full"))
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    base = os.path.join(CACHE_DIR, f"potong_{uuid.uuid4().hex[:10]}")
+    out, whole, listing = base + ".mkv", base + "_utuh.mkv", base + ".txt"
+    head = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats", "-y"]
+    net = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "30"] if is_url else []
+    streams = ["-map", "0:v:0", "-map", "0:a:0?"]
+    if exact:
+        log("Potong awal tepat per detik: sedang encode (bisa beberapa menit)...", sid)
+    if not full:
+        # +0.001 supaya seek jatuh di keyframe itu, bukan keyframe sebelumnya
+        err = _run_ffmpeg(head + net + ["-ss", f"{start + 0.001:.3f}", "-i", video] + streams + codec
+                          + ["-avoid_negative_ts", "make_zero", out], base + ".log", stopped)
+    else:
+        err, source = "", video
+        if exact:       # encode utuh sekali, dengan keyframe tiap 1 detik supaya bisa dibelah pas
+            forced = codec.index("-force_key_frames") + 1
+            codec[forced] = "expr:gte(t,n_forced*1)"
+            err = _run_ffmpeg(head + net + ["-i", video] + streams + codec + [whole], base + ".log", stopped)
+            source, net = whole, []
+        if not err:     # belah dua di detik `start`
+            err = _run_ffmpeg(head + net + ["-i", source] + streams + [
+                "-c", "copy", "-f", "segment", "-segment_times", f"{max(0.001, start - 0.01):.3f}",
+                "-reset_timestamps", "1", base + "_bagian%d.mkv"], base + ".log", stopped)
+        parts = [p for p in (base + "_bagian1.mkv", base + "_bagian0.mkv") if os.path.isfile(p)]
+        if not err:     # gabung: bagian belakang dulu, lalu bagian depan
+            with open(listing, "w", encoding="utf-8") as fh:
+                fh.writelines(f"file '{os.path.basename(p)}'\n" for p in parts)
+            err = _run_ffmpeg(head + ["-f", "concat", "-safe", "0", "-i", listing, "-c", "copy", out],
+                              base + ".log", stopped)
+        for p in parts + [whole, listing]:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    new_dur = 0 if err else _probe_video(out)[3]
+    if not new_dur or (stopped and stopped()):
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        if stopped and stopped():
+            raise RuntimeError("Dibatalkan")
+        log(f"Potong awal gagal, memakai video asli: {err[:200]}", sid)
+        return None
+    m, d = divmod(int(new_dur), 60)
+    extra = f" (detik 0-{start:g} dipindah ke belakang)" if full else ""
+    log(f"Potong awal: video dimulai dari detik {start:g}{extra}, panjang {m} menit {d} detik", sid)
+    return out, new_dur
 
 
 # ----------------------------------------------------------------- runner
@@ -3125,6 +3280,7 @@ class Runner:
         self.yt = None
         self.bid = None
         self.paths = []
+        self.trim_file = None       # salinan video hasil potong awal (dihapus setelah live)
         self.key_slot = None
         self.failed = False
         self.t_live = None          # waktu mulai tayang (untuk panel "Sedang LIVE")
@@ -3452,6 +3608,18 @@ class Runner:
                     use_add(video)
                     self.paths.append(video)
                 ui_q.put((sid, "Menyiapkan...", ""))
+            trimmed_dur = None
+            source_name = video     # untuk log: nama file asli, bukan nama salinan potongan
+            if s.get("trim_on"):
+                ui_q.put((sid, "Potong video...", ""))
+                cut = trim_video(video, s, sid, stopped=lambda: self.stop_flag)
+                if cut:
+                    video, trimmed_dur = cut
+                    is_url = False
+                    self.trim_file = video
+                    use_add(video)
+                    self.paths.append(video)
+                ui_q.put((sid, "Menyiapkan...", ""))
             thumb = None
             try:
                 thumb = resolve_media(s, "thumb", IMG_EXT)
@@ -3465,7 +3633,7 @@ class Runner:
             tags = build_tags(s["tags"])
             self.title = title
             log(f"Judul: {title}", sid)
-            log(f"Video: {urllib.parse.unquote(os.path.basename(video))}", sid)
+            log(f"Video: {urllib.parse.unquote(os.path.basename(source_name))}", sid)
             codecs = probe_codecs(video)
             if codecs:
                 if codecs.get("video") != "h264":
@@ -3552,12 +3720,16 @@ class Runner:
                 dur = calc_duration(s, sid)
                 if dur > 0:
                     total = dur
+            play_once = bool(trimmed_dur and s.get("trim_stop") and not s["nonstop"])
+            if play_once:
+                total = trimmed_dur     # menggantikan Durasi / End stream / Extend
+                log("Live akan selesai saat video habis (pengaturan Durasi tidak dipakai)", sid)
             t_live = time.time()
             self.t_live = t_live
             flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
             quick_fails = 0
             first = True
-            extend = bool(s.get("ext_on")) and total is not None
+            extend = bool(s.get("ext_on")) and total is not None and not play_once
             while not self.time_up:
                 cmd = [ffmpeg, "-hide_banner", "-loglevel", "warning", "-re", "-stream_loop", "-1"]
                 if is_url:
@@ -3623,6 +3795,11 @@ class Runner:
             self.done.set()
             for p in self.paths:
                 use_del(p)
+            if self.trim_file:
+                try:
+                    os.remove(self.trim_file)
+                except OSError:
+                    pass
             if self.key_slot:
                 with KEY_LOCK:
                     KEYS_BUSY.discard(self.key_slot)
@@ -3857,6 +4034,36 @@ class TranslateRow(ttk.Frame):
                 "tr_desc": self.man_d.get("1.0", "end-1c").strip()}
 
 
+def trim_row(parent, v):
+    """Baris centang 'potong awal' + Min/Maks detik, dipakai Sesi Stream dan Mode Acak Harian."""
+    top = ttk.Frame(parent)
+    top.pack(anchor="w")
+    ttk.Checkbutton(top, text="Potong awal acak", variable=v["on"]).pack(side="left", padx=(0, 12))
+    for key, text in (("min", "Min"), ("max", "Maks")):
+        ttk.Label(top, text=text).pack(side="left", padx=(0, 4))
+        ttk.Spinbox(top, from_=0, to=3600, textvariable=v[key], width=5).pack(side="left")
+        ttk.Label(top, text="detik").pack(side="left", padx=(2, 12))
+    opt = ttk.Frame(parent)
+    opt.pack(anchor="w", pady=(3, 0))
+    ttk.Checkbutton(opt, text="Selesai saat video habis", variable=v["stop"]).pack(side="left", padx=(0, 12))
+    ttk.Checkbutton(opt, text="Tepat per detik (encode ulang, lebih berat)", variable=v["exact"]).pack(side="left")
+    ttk.Checkbutton(parent, text="Tetap full durasi (bagian depan dipindah ke belakang)", variable=v["full"]
+                    ).pack(anchor="w", pady=(3, 0))
+
+
+def trim_values(v):
+    """Nilai baris potong awal; Maks tidak boleh lebih kecil dari Min."""
+    def num(var):
+        try:
+            return max(0, to_int(var.get(), 0))
+        except tk.TclError:
+            return 0
+    lo = num(v["min"])
+    return {"trim_on": bool(v["on"].get()), "trim_min": lo, "trim_max": max(lo, num(v["max"])),
+            "trim_stop": bool(v["stop"].get()), "trim_exact": bool(v["exact"].get()),
+            "trim_full": bool(v["full"].get())}
+
+
 class ContentForm(ttk.Frame):
     """Isi live untuk Mode Acak Harian: Judul, Deskripsi, Video, Thumbnail, Kategori, Tags, Privasi,
     Durasi, Live serentak, Translate. Kolom kosong / '(ikut sesi)' = ikut sesi yang dicentang
@@ -3884,6 +4091,12 @@ class ContentForm(ttk.Frame):
         self.mm_max = tk.IntVar(value=max(0, to_int(d.get("c_minutes_max"), 0)))
         self.ee_min = tk.IntVar(value=max(0, to_int(d.get("c_end_early_min"), 0)))
         self.ee_max = tk.IntVar(value=max(0, to_int(d.get("c_end_early"), 0)))
+        self.tr_cut = {"on": tk.BooleanVar(value=bool(d.get("c_trim_on"))),
+                       "min": tk.IntVar(value=max(0, to_int(d.get("c_trim_min"), 10))),
+                       "max": tk.IntVar(value=max(0, to_int(d.get("c_trim_max"), 20))),
+                       "stop": tk.BooleanVar(value=bool(d.get("c_trim_stop", True))),
+                       "exact": tk.BooleanVar(value=bool(d.get("c_trim_exact"))),
+                       "full": tk.BooleanVar(value=bool(d.get("c_trim_full")))}
         r = 0
         ttk.Label(self, foreground=MUTED, wraplength=620, justify="left", text=(
             "Diisi di sini = dipakai di SEMUA live Mode Acak Harian. Kolom yang dikosongkan mengikuti sesi di daftar "
@@ -3950,6 +4163,12 @@ class ContentForm(ttk.Frame):
         ttk.Label(ef, foreground=MUTED, text="  ikut centang 'Atur di sini'. Contoh 1 jam, Min 5 Maks 10 -> berakhir menit 50-55"
                   ).pack(side="left")
         r += 1
+        ttk.Label(self, text="Potong awal video").grid(row=r, column=0, sticky="nw", **pad)
+        tf = ttk.Frame(self)
+        tf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
+        trim_row(tf, self.tr_cut)
+        ttk.Label(tf, foreground=MUTED, text="(tidak dicentang = ikut sesi)").pack(anchor="w")
+        r += 1
         ttk.Label(self, text="Live serentak").grid(row=r, column=0, sticky="w", **pad)
         cf = ttk.Frame(self)
         cf.grid(row=r, column=1, columnspan=3, sticky="w", **pad)
@@ -3978,6 +4197,7 @@ class ContentForm(ttk.Frame):
             "c_end_early": max(0, to_int(self.ee_max.get(), 0)),
         }
         out["c_end_early_min"] = min(max(0, to_int(self.ee_min.get(), 0)), out["c_end_early"])
+        out.update({"c_" + k: v for k, v in trim_values(self.tr_cut).items()})
         out.update(self.tr.get())
         return out
 
@@ -4277,6 +4497,19 @@ class SessionDialog(tk.Toplevel):
         hint(b, 3, "Live diakhiri acak antara Min s/d Maks menit LEBIH AWAL dari durasi. Contoh: durasi 1 jam, "
                    "Min 5 & Maks 10 -> berakhir di menit 50-55. Min 0 & Maks 10 -> menit 50-60. "
                    "Maks 0 = tepat sesuai durasi.")
+        lab(b, 15, "Potong awal video", "mulai dari detik acak", top=True)
+        self.cut_vars = {"on": tk.BooleanVar(value=bool(self.data.get("trim_on"))),
+                         "min": tk.IntVar(value=max(0, to_int(self.data.get("trim_min"), 10))),
+                         "max": tk.IntVar(value=max(0, to_int(self.data.get("trim_max"), 20))),
+                         "stop": tk.BooleanVar(value=bool(self.data.get("trim_stop", True))),
+                         "exact": tk.BooleanVar(value=bool(self.data.get("trim_exact"))),
+                         "full": tk.BooleanVar(value=bool(self.data.get("trim_full")))}
+        tf = ttk.Frame(b)
+        tf.grid(row=15, column=1, columnspan=3, sticky="w", pady=(12, 5))
+        trim_row(tf, self.cut_vars)
+        hint(b, 16, "Contoh video 9 menit, Min 10 Maks 20: tiap live mulai dari detik acak 10-20, jadi panjangnya "
+                    "8:40 - 8:50. Tanpa 'Tepat per detik' potongan mengikuti keyframe video (ringan); bila keyframe terlalu jarang otomatis encode. "
+                    "'Tetap full durasi': contoh mulai detik 20 -> tayang 20 s/d habis, lalu 0-20. 'Selesai saat video habis' menggantikan Durasi, End stream, dan Extend (tidak berlaku bila Nonstop).")
         lab(b, 4, "Live serentak", "jumlah live bersamaan")
         cf = ttk.Frame(b)
         cf.grid(row=4, column=1, columnspan=3, sticky="w", pady=5)
@@ -4313,7 +4546,7 @@ class SessionDialog(tk.Toplevel):
         ttk.Label(jtf, text="menit").pack(side="left", padx=(4, 0))
         hint(b, 13, "0 = tepat. Contoh: 10:00 + acak 15 -> 09:45 s/d 10:15.")
         cpf = ttk.Frame(b)
-        cpf.grid(row=14, column=0, columnspan=4, sticky="w", pady=(10, 0))
+        cpf.grid(row=17, column=0, columnspan=4, sticky="w", pady=(10, 0))
         ttk.Button(cpf, text="Salin ke semua jadwal", command=self.copy_to_all).pack(side="left")
         ttk.Label(cpf, foreground=MUTED, text="  menyalin pengaturan sesi ini ke semua sesi lain di channel yang sama; "
                   "Hari & Jam mulai TIDAK diubah").pack(side="left")
@@ -4345,7 +4578,8 @@ class SessionDialog(tk.Toplevel):
 
     DUR_KEYS = ("hours", "minutes", "hours_max", "minutes_max", "nonstop", "end_early_min", "end_early", "copies",
                 "min_ev", "max_ev", "shift", "per_hour", "jitter",
-                "ext_on", "ext_minutes", "ext_min_viewers", "ext_rounds")
+                "ext_on", "ext_minutes", "ext_min_viewers", "ext_rounds",
+                "trim_on", "trim_min", "trim_max", "trim_stop", "trim_exact", "trim_full")
     OTHER_KEYS = ("category", "tags", "privacy")
     CONTENT_KEYS = ("title_mode", "title_src", "desc", "video_mode", "video_src", "vertical", "thumb_mode", "thumb_src",
                     "tr_on", "tr_src", "tr_langs", "tr_title", "tr_desc")
@@ -4419,6 +4653,7 @@ class SessionDialog(tk.Toplevel):
         d.update(self.tr.get())
         d["vertical"] = next((k for k, n in VERT_STYLES if n == self.v["vertical"].get()), "")
         d["ext_on"] = bool(self.v["ext_on"].get())
+        d.update(trim_values(self.cut_vars))
         for k, dv in (("ext_minutes", 10), ("ext_min_viewers", 2), ("ext_rounds", 2)):
             try:
                 d[k] = max(1, to_int(self.v[k].get(), dv))
@@ -6385,6 +6620,9 @@ class App(tk.Tk):
             c["nonstop"] = bool(d["c_nonstop"])
             c["hours_max"], c["minutes_max"] = max(0, to_int(d.get("c_hours_max"), 0)), max(0, to_int(d.get("c_minutes_max"), 0))
             c["end_early"], c["end_early_min"] = max(0, to_int(d.get("c_end_early"), 0)), max(0, to_int(d.get("c_end_early_min"), 0))
+        if d.get("c_trim_on"):
+            for k in ("trim_on", "trim_min", "trim_max", "trim_stop", "trim_exact", "trim_full"):
+                c[k] = d.get("c_" + k, c.get(k))
         if to_int(d["c_copies"], 0) >= 1:
             c["copies"] = min(50, to_int(d["c_copies"], 1))
         if tr_active(d):
