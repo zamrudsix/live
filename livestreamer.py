@@ -1,7 +1,11 @@
 ﻿#!/usr/bin/env python3
 """
-LiveStreamer 1.0.30 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
+LiveStreamer 1.0.30.1 (Plive) - penjadwal live YouTube + pengirim video loop via ffmpeg.
 GUI: Tkinter (ringan). Streaming: ffmpeg -c copy (video dikirim asli, tanpa encode).
+
+Baru di 1.0.30.1:
+- Perbaikan video terbalik / miring di YouTube: video yang punya metadata rotasi (rekaman HP) sekarang
+  di-encode tegak sekali (disimpan di cache) sebelum dikirim.
 
 Baru di 1.0.30:
 - Potong awal video acak (Sesi Stream & Mode Acak Harian): centang, isi Min-Maks detik. Tiap live video
@@ -585,7 +589,7 @@ BULAN_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt"
 def date_id(d):
     return f"{HARI_ID[d.weekday()]}, {d.day} {BULAN_ID[d.month - 1]} {d.year}"
 
-APP_NAME = "LiveStreamer 1.0.30"
+APP_NAME = "LiveStreamer 1.0.30.1"
 BASE_DIR = os.path.dirname(os.path.abspath(sys.argv[0]))
 # Hasil build PyInstaller (--add-data / --add-binary) ada di sys._MEIPASS (folder _internal);
 # data pengguna (sessions.json, tokens, cache, dst) tetap di samping exe.
@@ -812,21 +816,43 @@ def _probe_video(video):
         return 0, 0, "", 0.0
 
 
+def video_rotation(video):
+    """Derajat rotasi dari metadata video (0 = tegak / ffprobe tidak ada)."""
+    name = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+    probe = _res_path(name)
+    if not os.path.exists(probe):
+        probe = shutil.which("ffprobe")
+    try:
+        out = subprocess.run(
+            [probe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream_side_data=rotation:stream_tags=rotate", "-of", "json", video],
+            capture_output=True, text=True, timeout=30,
+            creationflags=0x08000000 if os.name == "nt" else 0).stdout
+        st = json.loads(out)["streams"][0]
+        for d in st.get("side_data_list", []):
+            if "rotation" in d:
+                return int(float(d["rotation"])) % 360
+        return int(float(st.get("tags", {}).get("rotate", 0))) % 360
+    except Exception:
+        return 0
+
+
 def make_vertical(video, style, sid=None, stopped=None, background=False):
     """Path video vertikal 1080x1920 untuk `video`. Bila belum ada di cache: encode dulu (sekali saja)."""
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise RuntimeError("ffmpeg tidak ditemukan")
-    style = "crop"          # pilihan lama (bingkai hitam / blur) sekarang ikut potong penuh
+    # "rotate" = hanya ditegakkan (ukuran tetap); selain itu (termasuk pilihan lama) = potong penuh 9:16
+    style = "rotate" if style == "rotate" else "crop"
     is_url = video.startswith("http://")
     ident = _CACHE_OF_URL.get(video, video) if is_url else os.path.abspath(video)
     name = urllib.parse.unquote(os.path.basename(video))
     in_cache = os.path.dirname(ident) == os.path.abspath(CACHE_DIR)
     if in_cache and not is_url:
         name = re.sub(r"^[A-Za-z0-9_-]{28,}?_", "", name)      # buang ID Drive di depan nama file cache
-    stem = "vertikaldari" + os.path.splitext(name)[0]
+    stem = ("tegakdari" if style == "rotate" else "vertikaldari") + os.path.splitext(name)[0]
     w, h, codec, dur = _probe_video(video)
-    if h > w > 0 and codec == "h264":
+    if style == "crop" and h > w > 0 and codec == "h264" and not video_rotation(video):
         log("Video sudah vertikal, dipakai apa adanya (tanpa encode)", sid)
         return video
 
@@ -865,7 +891,8 @@ def make_vertical(video, style, sid=None, stopped=None, background=False):
         prune_cache(size or 0)
         part = out[:-4] + ".part.mp4"
         cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y",
-               "-i", video, "-filter_complex", VERT_FILTER,
+               "-i", video, "-filter_complex",
+               VERT_FILTER if style == "crop" else "[0:v:0]scale=trunc(iw/2)*2:trunc(ih/2)*2[v]",
                "-map", "[v]", "-map", "0:a:0?",
                "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-maxrate", "6000k", "-bufsize", "12000k",
                "-pix_fmt", "yuv420p", "-force_key_frames", "expr:gte(t,n_forced*2)",
@@ -3600,6 +3627,7 @@ class Runner:
                     self.paths.append(cp)   # dilepas (use_del) saat live selesai
             else:
                 self.paths.append(video)
+            upright = False
             if s.get("vertical"):
                 ui_q.put((sid, "Encode vertikal...", ""))
                 vert = make_vertical(video, s["vertical"], sid, stopped=lambda: self.stop_flag)
@@ -3607,6 +3635,14 @@ class Runner:
                     video, is_url = vert, False
                     use_add(video)
                     self.paths.append(video)
+                ui_q.put((sid, "Menyiapkan...", ""))
+            elif video_rotation(video):
+                # -c copy ke FLV membuang metadata rotasi, jadi video harus di-encode tegak dulu
+                ui_q.put((sid, "Menegakkan video...", ""))
+                video, is_url = make_vertical(video, "rotate", sid, stopped=lambda: self.stop_flag), False
+                use_add(video)
+                self.paths.append(video)
+                upright = True
                 ui_q.put((sid, "Menyiapkan...", ""))
             trimmed_dur = None
             source_name = video     # untuk log: nama file asli, bukan nama salinan potongan
@@ -3744,7 +3780,7 @@ class Runner:
                                              text=True, creationflags=flags)
                 if first:
                     log("ffmpeg jalan, stream dikirim ke YouTube (" + ("video vertikal dari cache" if s.get("vertical")
-                        else "video asli, tanpa encode") + ")", sid)
+                        else "video ditegakkan dari cache" if upright else "video asli, tanpa encode") + ")", sid)
                     ui_q.put((sid, "LIVE", None))
                     if extend:
                         threading.Thread(target=self.extend_watch, args=(t_live + total,), daemon=True).start()
